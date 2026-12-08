@@ -1,0 +1,23 @@
+{
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "TerminalPlus",
+        "width": 1280,
+        "height": 820,
+        "minWidth": 860,
+        "minHeight": 520,
+        "dragDropEnabled": true,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": {
+          "x": 14,
+          "y": 20
+        },
+        "backgroundColor": "#11131a",
+        "visible": false
+      }
+    ]
+  }
+}

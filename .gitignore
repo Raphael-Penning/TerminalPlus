@@ -1,0 +1,10 @@
+node_modules/
+dist/
+target/
+src-tauri/target/
+src-tauri/gen/
+frontend/vendor/
+.DS_Store
+*.log
+docs/feature-spec.md
+build/icon.iconset/
