@@ -3,7 +3,7 @@
 | System | Datei |
 |---|---|
 | Windows | `TerminalPlus_*_x64-setup.exe` (Installer), `TerminalPlus_*_x64_en-US.msi` oder `TerminalPlus_*_x64_portable.exe` (ohne Installation) |
-| macOS | `TerminalPlus_*_aarch64.dmg` (Apple Silicon) oder `TerminalPlus_*_x64.dmg` (Intel) |
+| macOS | `TerminalPlus_*_universal.dmg` (Apple Silicon und Intel) |
 | Linux | `.AppImage`, `.deb` oder `.rpm` |
 
 ## Hinweise

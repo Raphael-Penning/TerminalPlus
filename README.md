@@ -24,7 +24,7 @@ Download the latest build from [Releases](../../releases):
 | Platform | File |
 |---|---|
 | Windows | `*_x64-setup.exe` (installer), `*_x64_en-US.msi`, or `*_x64_portable.exe` (no install, needs the WebView2 runtime that ships with Windows 10/11) |
-| macOS | `*_aarch64.dmg` (Apple Silicon) or `*_x64.dmg` (Intel) |
+| macOS | `*_universal.dmg` (Apple Silicon and Intel) |
 | Linux | `*.AppImage`, `*.deb` or `*.rpm` |
 
 The builds are not code-signed:
