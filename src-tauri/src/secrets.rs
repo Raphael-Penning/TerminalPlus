@@ -7,6 +7,7 @@ use aes_gcm::aead::{Aead, AeadCore, KeyInit, OsRng};
 use aes_gcm::{Aes256Gcm, Key, Nonce};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use std::sync::Mutex;
+use zeroize::Zeroizing;
 
 use crate::error::{AppError, AppResult};
 
@@ -44,23 +45,31 @@ fn keyring_err(e: keyring::Error) -> AppError {
     )
 }
 
-/// In-memory key source for tests.
+/// In-memory key source for tests. The key bytes are wiped when the source is dropped.
 #[derive(Default)]
-pub struct MemorySource(pub Mutex<Option<Vec<u8>>>);
+pub struct MemorySource(pub Mutex<Option<Zeroizing<Vec<u8>>>>);
+
+impl MemorySource {
+    /// Fresh random key that never leaves memory (in-memory stores of unlocked vaults).
+    pub fn random() -> Self {
+        Self(Mutex::new(Some(Zeroizing::new(Aes256Gcm::generate_key(OsRng).to_vec()))))
+    }
+}
 
 impl KeySource for MemorySource {
     fn load(&self) -> AppResult<Option<Vec<u8>>> {
-        Ok(self.0.lock().unwrap().clone())
+        Ok(self.0.lock().unwrap().as_ref().map(|k| k.to_vec()))
     }
     fn store(&self, key: &[u8]) -> AppResult<()> {
-        *self.0.lock().unwrap() = Some(key.to_vec());
+        *self.0.lock().unwrap() = Some(Zeroizing::new(key.to_vec()));
         Ok(())
     }
 }
 
+/// The cached master key is zeroized when the box is dropped (`Zeroizing`).
 pub struct SecretBox {
     source: Box<dyn KeySource>,
-    cached: Mutex<Option<Vec<u8>>>,
+    cached: Mutex<Option<Zeroizing<Vec<u8>>>>,
 }
 
 impl SecretBox {
@@ -72,21 +81,21 @@ impl SecretBox {
     }
 
     /// Load the master key, creating it on first use.
-    fn key(&self, create: bool) -> AppResult<Option<Vec<u8>>> {
+    fn key(&self, create: bool) -> AppResult<Option<Zeroizing<Vec<u8>>>> {
         let mut cache = self.cached.lock().unwrap();
         if let Some(k) = cache.as_ref() {
             return Ok(Some(k.clone()));
         }
         let k = match self.source.load()? {
-            Some(k) if k.len() == 32 => Some(k),
+            Some(k) if k.len() == 32 => Some(Zeroizing::new(k)),
             Some(_) => return Err(AppError::with_code("Master-Schlüssel ist beschädigt", "DECRYPT_FAILED")),
             None if create => {
-                let k = Aes256Gcm::generate_key(OsRng).to_vec();
+                let k = Zeroizing::new(Aes256Gcm::generate_key(OsRng).to_vec());
                 self.source.store(&k)?;
                 // Another instance may have created a key concurrently; adopt the
                 // stored one so all instances encrypt with the same master key.
                 match self.source.load()? {
-                    Some(stored) if stored.len() == 32 => Some(stored),
+                    Some(stored) if stored.len() == 32 => Some(Zeroizing::new(stored)),
                     _ => Some(k),
                 }
             }
@@ -173,7 +182,7 @@ mod tests {
     fn create_adopts_stored_key() {
         let sb = SecretBox::new(Box::new(RacingSource(Mutex::new(None))));
         let enc = sb.encrypt("x").unwrap();
-        assert_eq!(sb.cached.lock().unwrap().as_deref(), Some(&[7u8; 32][..]));
+        assert_eq!(sb.cached.lock().unwrap().as_ref().map(|k| k.to_vec()), Some(vec![7u8; 32]));
         assert_eq!(sb.decrypt(&enc).unwrap(), "x");
     }
 

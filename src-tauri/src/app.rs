@@ -1,19 +1,29 @@
 //! Application bootstrap: state, menu, window behaviour.
 
+use serde_json::json;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tauri::menu::{Menu, MenuBuilder, MenuItem, PredefinedMenuItem, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Runtime, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 use crate::commands::{self, AppState};
 use crate::forwards::ForwardManager;
+use crate::oslock;
 use crate::prompt::{PendingPrompts, SharedPrompter, TauriPrompter};
 use crate::secrets::{KeyringSource, SecretBox};
 use crate::sessions::SessionManager;
 use crate::sftp::SftpManager;
 use crate::ssh::Connector;
 use crate::store::Store;
+use crate::vault::{KeyringPasswordStore, LockReason, PollOutcome, VaultEntry, VaultManager};
+
+/// How often unlocked vault files are checked for changes made elsewhere (synced copies).
+const VAULT_POLL_INTERVAL: Duration = Duration::from_secs(3);
+/// How often the idle auto-lock is checked.
+const VAULT_IDLE_INTERVAL: Duration = Duration::from_secs(15);
 
 /// Packaged macOS/Linux apps start with a minimal environment; recover the
 /// login shell's PATH and SSH_AUTH_SOCK so local shells and agent auth work.
@@ -191,6 +201,45 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .build()
 }
 
+/// Background workers for shared vaults: file polling (`vault:changed`, `vault:error`)
+/// and the idle auto-lock (`vault:locked`). Plain threads: they do blocking file IO.
+fn spawn_vault_workers(app: AppHandle, vaults: Arc<VaultManager>, store: Arc<Store>) {
+    let poll_app = app.clone();
+    let poll_vaults = vaults.clone();
+    std::thread::spawn(move || {
+        // Last error per vault, so a persistent problem is reported once.
+        let mut last_error: HashMap<String, String> = HashMap::new();
+        loop {
+            std::thread::sleep(VAULT_POLL_INTERVAL);
+            for id in poll_vaults.unlocked_ids() {
+                match poll_vaults.poll_file(&id) {
+                    Ok(outcome) => {
+                        last_error.remove(&id);
+                        match outcome {
+                            PollOutcome::Unchanged => {}
+                            PollOutcome::Changed => {
+                                let _ = poll_app.emit("vault:changed", json!({ "id": id }));
+                            }
+                            PollOutcome::Locked(locked) => commands::emit_locked(&poll_app, vec![locked]),
+                        }
+                    }
+                    Err(e) => {
+                        if last_error.insert(id.clone(), e.message.clone()).as_deref() != Some(e.message.as_str()) {
+                            let _ = poll_app.emit("vault:error", json!({ "id": id, "message": e.message }));
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    std::thread::spawn(move || loop {
+        std::thread::sleep(VAULT_IDLE_INTERVAL);
+        let minutes = u32::try_from(store.settings()["vaultAutoLockMinutes"].as_u64().unwrap_or(15)).unwrap_or(u32::MAX);
+        commands::emit_locked(&app, vaults.lock_idle(minutes));
+    });
+}
+
 /// Quit bookkeeping shared by the window close handler and the app exit handler.
 #[derive(Default)]
 struct QuitState {
@@ -246,6 +295,7 @@ fn finish_quit(app: &AppHandle) {
     let quit = app.state::<QuitState>();
     quit.confirmed.store(true, Ordering::SeqCst);
     let st = app.state::<AppState>();
+    commands::emit_locked(app, st.vaults.lock_all(LockReason::Quit));
     st.pending.cancel_all();
     st.sessions.close_all();
     let (sftp, fw) = (st.sftp.clone(), st.forwards.clone());
@@ -286,7 +336,19 @@ pub fn run() {
                 app: handle.clone(),
                 pending: pending.clone(),
             });
-            let connector = Arc::new(Connector::new(store.clone(), prompter));
+            // The registry of shared vaults lives in the local settings (key `vaults`).
+            let registry: Vec<VaultEntry> = serde_json::from_value(store.settings()["vaults"].clone()).unwrap_or_default();
+            let registry_store = store.clone();
+            let vaults = Arc::new(VaultManager::new(
+                registry,
+                Box::new(KeyringPasswordStore),
+                Box::new(move |entries| {
+                    if let Ok(list) = serde_json::to_value(entries) {
+                        let _ = registry_store.set_settings(json!({ "vaults": list }));
+                    }
+                }),
+            ));
+            let connector = Arc::new(Connector::with_vaults(store.clone(), prompter, vaults.clone()));
             let emit_handle = handle.clone();
             let emit: crate::EmitFn = Arc::new(move |name: &str, payload: serde_json::Value| {
                 let _ = emit_handle.emit(name, payload);
@@ -295,11 +357,23 @@ pub fn run() {
                 sessions: Arc::new(SessionManager::new(store.clone(), connector.clone())),
                 sftp: Arc::new(SftpManager::new(connector.clone(), emit.clone())),
                 forwards: Arc::new(ForwardManager::new(store.clone(), connector.clone(), emit)),
-                store,
+                store: store.clone(),
                 connector,
+                vaults: vaults.clone(),
                 pending,
                 ready_once: std::sync::Once::new(),
             });
+
+            // Auto-lock on OS screen lock (Win+L, macOS screen lock, Linux session lock).
+            let screen_vaults = vaults.clone();
+            let screen_store = store.clone();
+            let screen_app = handle.clone();
+            oslock::spawn_monitor(move || {
+                if screen_store.settings()["vaultLockOnScreenLock"].as_bool().unwrap_or(true) {
+                    commands::emit_locked(&screen_app, screen_vaults.lock_all(LockReason::Screen));
+                }
+            });
+            spawn_vault_workers(handle.clone(), vaults, store);
 
             let menu = build_menu(&handle)?;
             app.set_menu(menu)?;
@@ -355,6 +429,21 @@ pub fn run() {
             commands::forward_start,
             commands::forward_stop,
             commands::forward_status,
+            commands::vault_list,
+            commands::vault_create,
+            commands::vault_add_existing,
+            commands::vault_unlock,
+            commands::vault_lock,
+            commands::vault_lock_all,
+            commands::vault_forget,
+            commands::vault_snapshot,
+            commands::vault_upsert,
+            commands::vault_remove,
+            commands::vault_rename,
+            commands::vault_change_credentials,
+            commands::vault_copy_from_local,
+            commands::vault_generate_keyfile,
+            commands::vault_touch,
             commands::keys_generate,
             commands::keys_import,
             commands::keys_import_file,
@@ -365,6 +454,7 @@ pub fn run() {
             commands::sshconfig_preview,
             commands::sshconfig_import,
             commands::dialog_open_files,
+            commands::dialog_save_file,
             commands::dialog_choose_dir,
             commands::clipboard_read,
             commands::clipboard_write,

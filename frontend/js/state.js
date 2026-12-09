@@ -33,21 +33,25 @@
     return state.settings;
   }
 
-  const byId = (collection, id) => state[collection].find((x) => x.id === id) || null;
+  // The *In variants work on any data set with the same shape (local state or a shared vault).
+  const byIdIn = (st, collection, id) => (st[collection] || []).find((x) => x.id === id) || null;
+  const byId = (collection, id) => byIdIn(state, collection, id);
 
-  function groupPath(groupId) {
+  function groupPathIn(st, groupId) {
     const names = [];
     const seen = new Set();
-    let g = byId('groups', groupId);
-    while (g && !seen.has(g.id)) { seen.add(g.id); names.unshift(g.name); g = byId('groups', g.parentId); }
+    let g = byIdIn(st, 'groups', groupId);
+    while (g && !seen.has(g.id)) { seen.add(g.id); names.unshift(g.name); g = byIdIn(st, 'groups', g.parentId); }
     return names.join(' / ');
   }
+  const groupPath = (groupId) => groupPathIn(state, groupId);
 
-  function hostSubtitle(host) {
-    const ident = host.identityId ? byId('identities', host.identityId) : null;
+  function hostSubtitleIn(st, host) {
+    const ident = host.identityId ? byIdIn(st, 'identities', host.identityId) : null;
     const user = host.username || (ident && ident.username) || '';
     return `${user ? user + '@' : ''}${host.address}${host.port && Number(host.port) !== 22 ? ':' + host.port : ''}`;
   }
+  const hostSubtitle = (host) => hostSubtitleIn(state, host);
 
   // "user@host:port" → target
   function parseQuick(str) {
@@ -68,5 +72,19 @@
   }
 
   TP.state = state;
-  TP.store = { refresh, subscribe, save, remove, setSettings, byId, groupPath, hostSubtitle, parseQuick, emit };
+  TP.store = { refresh, subscribe, save, remove, setSettings, byId, byIdIn, groupPath, groupPathIn, hostSubtitle, hostSubtitleIn, parseQuick, emit };
+
+  // Data source for the editors in views/*. The local source wraps the global store;
+  // shared vaults provide the same shape (see views/vaults.js).
+  TP.localSource = {
+    kind: 'local',
+    vaultId: null,
+    get state() { return state; },
+    byId,
+    groupPath,
+    hostSubtitle,
+    save,
+    remove,
+    refresh,
+  };
 })(window.TP);

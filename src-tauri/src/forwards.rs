@@ -20,7 +20,7 @@ use tokio::task::JoinHandle;
 
 use crate::error::{AppError, AppResult};
 use crate::prompt::{SharedPrompter, TaggedPrompter};
-use crate::ssh::{ConnectOptions, Connected, Connector, ForwardedConn, SshHandle};
+use crate::ssh::{host_target, ConnectOptions, Connected, Connector, ForwardedConn, SshHandle};
 use crate::store::Store;
 use crate::EmitFn;
 
@@ -151,10 +151,13 @@ impl ForwardManager {
     /// Starts the forward. Returns the status map; fails if the rule is
     /// invalid or the connection / listener could not be set up. An attempt
     /// that was stopped meanwhile returns quietly with the current status.
-    pub async fn start(&self, rule_id: &str) -> AppResult<Value> {
-        let rule = self
-            .inner
-            .store
+    /// Rules of a shared vault are read from its store (`VAULT_LOCKED` if locked).
+    pub async fn start(&self, rule_id: &str, vault_id: Option<&str>) -> AppResult<Value> {
+        let store = match vault_id {
+            None => self.inner.store.clone(),
+            Some(_) => self.inner.connector.store_for(vault_id)?,
+        };
+        let rule = store
             .get("forwards", rule_id)
             .ok_or_else(|| AppError::new("Weiterleitung nicht gefunden"))?;
         let kind = s(&rule, "type");
@@ -174,6 +177,10 @@ impl ForwardManager {
             let port = port_field(&rule, "destPort").ok_or_else(|| AppError::new("Ungültiger Ziel-Port"))?;
             Some((host, port))
         };
+
+        // From here on `rule_id` is the status key (see `forward_key`).
+        let key = forward_key(rule_id, vault_id);
+        let rule_id = key.as_str();
 
         // Register the attempt; a previous entry for this rule is torn down.
         let gen = self.inner.next_gen.fetch_add(1, Ordering::SeqCst);
@@ -203,7 +210,7 @@ impl ForwardManager {
             tags: json!({ "forwardId": rule_id }),
         });
         let connector = self.inner.connector.with_log(Arc::new(|_: String| {}), prompter);
-        let target = json!({ "hostId": host_id });
+        let target = host_target(&host_id, vault_id);
         let attempt = connector.connect(
             &target,
             ConnectOptions {
@@ -375,6 +382,15 @@ impl ForwardManager {
             self.remove(&id, None).await;
         }
         self.emit_status();
+    }
+
+    /// Stops every active forward of a shared vault (vault forgotten or removed).
+    pub async fn stop_for_vault(&self, vault_id: &str) {
+        let prefix = format!("{vault_id}:");
+        let ids: Vec<String> = self.entries().keys().filter(|k| k.starts_with(&prefix)).cloned().collect();
+        for id in ids {
+            self.stop_inner(&id, None, None).await;
+        }
     }
 
     /// Stops every active forward that uses the given host.
@@ -657,6 +673,15 @@ pub fn parse_socks_request(buf: &[u8]) -> Result<Option<(String, u16, usize)>, u
     }
     let port = u16::from_be_bytes([buf[start], buf[start + 1]]);
     Ok(Some((host, port, start + 2)))
+}
+
+/// Status key of a forward. Rules of a shared vault get a `vaultId:` prefix, so
+/// they cannot collide with local rules that have the same ID.
+pub fn forward_key(rule_id: &str, vault_id: Option<&str>) -> String {
+    match vault_id {
+        Some(vid) => format!("{vid}:{rule_id}"),
+        None => rule_id.to_string(),
+    }
 }
 
 fn s(v: &Value, k: &str) -> String {

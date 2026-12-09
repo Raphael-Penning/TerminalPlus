@@ -70,6 +70,8 @@ window.TP = window.TP || {};
     bolt: '<path d="M13 3L5 13h6l-1 8 8-10h-6z"/>',
     eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
     home: '<path d="M3 11l9-7 9 7v9a1 1 0 01-1 1h-5v-6H9v6H4a1 1 0 01-1-1z"/>',
+    vault: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="12" cy="12" r="3.6"/><path d="M12 8.4V6.5M12 17.5v-1.9M8.4 12H6.5M17.5 12h-1.9"/>',
+    lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/>',
   };
   function icon(name, size = 18) {
     const span = document.createElement('span');

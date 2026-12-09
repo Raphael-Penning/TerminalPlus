@@ -8,6 +8,7 @@
     { id: 'forwards', label: 'Port-Forwarding', icon: 'forwards' },
     { id: 'snippets', label: 'Snippets', icon: 'snippets' },
     { id: 'knownhosts', label: 'Bekannte Hosts', icon: 'knownhosts' },
+    { id: 'vaults', label: 'Vaults', icon: 'vault' },
     { id: 'history', label: 'Verlauf', icon: 'history' },
   ];
   let currentView = 'hosts';
@@ -159,7 +160,7 @@
     TP.term.bindSessionEvents();
     document.getElementById('tab-add').appendChild(icon('plus', 16));
     document.getElementById('tab-add').onclick = () => TP.term.openLocal();
-    TP.app = { navigate, renderView, onTabChanged: renderNav, snippetPicker: () => TP.views.snippets.picker() };
+    TP.app = { navigate, renderView, currentView: () => currentView, onTabChanged: renderNav, snippetPicker: () => TP.views.snippets.picker() };
 
     TP.state.info = await window.tp.app.info();
     await TP.store.refresh();
@@ -181,8 +182,16 @@
       if (el) el._tpDropPaths(paths);
     });
     window.tp.onPrompt(onPrompt);
+    TP.views.vaults.bind();
     window.tp.forward.onStatus((st) => { TP.state.forwardStatus = st; TP.store.emit(); });
-    window.tp.forward.onError((id, err) => { const r = TP.store.byId('forwards', id); toast(`Tunnel „${r ? r.label || id : id}“: ${err}`, 'error', 5000); });
+    window.tp.forward.onError((id, err) => {
+      // Shared-vault rules are keyed "vaultId:ruleId" (see forward_key in forwards.rs).
+      const sep = id.indexOf(':');
+      const label = sep > 0
+        ? TP.vaults.labelOf(id.slice(0, sep), id.slice(sep + 1)) || id.slice(sep + 1)
+        : (TP.store.byId('forwards', id)?.label || id);
+      toast(`Tunnel „${label}“: ${err}`, 'error', 5000);
+    });
 
     TP.term.renderTabs();
     TP.term.activate(null);

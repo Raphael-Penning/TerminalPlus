@@ -18,6 +18,7 @@ use tokio::sync::mpsc;
 use crate::error::{AppError, AppResult};
 use crate::prompt::SharedPrompter;
 use crate::store::Store;
+use crate::vault::{MemoryPasswordStore, VaultManager};
 
 /// A connection that arrived through a remote (-R) forward.
 pub struct ForwardedConn {
@@ -38,6 +39,8 @@ pub struct Proxy {
 #[derive(Clone, Debug)]
 pub struct Target {
     pub host_id: Option<String>,
+    /// Shared vault the host lives in (`None` for local hosts).
+    pub vault_id: Option<String>,
     pub label: String,
     pub address: String,
     pub port: u16,
@@ -120,6 +123,7 @@ pub fn build_target(store: &Store, target: &Value) -> AppResult<Target> {
         let h = resolve_host_config(store, &raw);
         let mut t = Target {
             host_id: Some(host_id),
+            vault_id: opt(target, "vaultId"),
             label: opt(&h, "label").unwrap_or_else(|| s(&h, "address")),
             address: s(&h, "address"),
             port: num(&h, "port").filter(|p| *p > 0 && *p < 65536).unwrap_or(22) as u16,
@@ -170,6 +174,7 @@ pub fn build_target(store: &Store, target: &Value) -> AppResult<Target> {
     }
     Ok(Target {
         host_id: None,
+        vault_id: None,
         label: opt(target, "label").unwrap_or_else(|| address.clone()),
         port: num(target, "port").unwrap_or(22) as u16,
         username: opt(target, "username").unwrap_or_else(whoami),
@@ -184,6 +189,19 @@ pub fn build_target(store: &Store, target: &Value) -> AppResult<Target> {
         proxy: None,
         address,
     })
+}
+
+/// `vaultId` of a connect target, if it names a shared vault.
+pub fn vault_id_of(target: &Value) -> Option<&str> {
+    target.get("vaultId").and_then(Value::as_str).filter(|s| !s.is_empty())
+}
+
+/// Target JSON for a host, in the local store or in the given shared vault.
+pub fn host_target(host_id: &str, vault_id: Option<&str>) -> Value {
+    match vault_id {
+        Some(vid) => json!({ "hostId": host_id, "vaultId": vid }),
+        None => json!({ "hostId": host_id }),
+    }
 }
 
 fn whoami() -> String {
@@ -353,16 +371,30 @@ pub struct ConnectOptions {
 }
 
 pub struct Connector {
+    /// Local store (hosts, keys, known hosts). Known hosts always stay here.
     pub store: Arc<Store>,
+    /// Shared vaults; targets with `vaultId` resolve all their items in the vault's store.
+    pub vaults: Arc<VaultManager>,
     pub prompter: SharedPrompter,
     /// Progress lines ("Verbinde mit …"); may be a no-op.
     pub log: Arc<dyn Fn(String) + Send + Sync>,
 }
 
 impl Connector {
+    /// Connector without shared vaults (no vault is ever unlocked).
     pub fn new(store: Arc<Store>, prompter: SharedPrompter) -> Self {
+        let vaults = Arc::new(VaultManager::new(
+            Vec::new(),
+            Box::new(MemoryPasswordStore::default()),
+            Box::new(|_| {}),
+        ));
+        Self::with_vaults(store, prompter, vaults)
+    }
+
+    pub fn with_vaults(store: Arc<Store>, prompter: SharedPrompter, vaults: Arc<VaultManager>) -> Self {
         Self {
             store,
+            vaults,
             prompter,
             log: Arc::new(|_| {}),
         }
@@ -371,8 +403,18 @@ impl Connector {
     pub fn with_log(&self, log: Arc<dyn Fn(String) + Send + Sync>, prompter: SharedPrompter) -> Self {
         Self {
             store: self.store.clone(),
+            vaults: self.vaults.clone(),
             prompter,
             log,
+        }
+    }
+
+    /// Store that holds the items of a target: the local store, or the store of
+    /// an unlocked shared vault (`VAULT_LOCKED` otherwise).
+    pub fn store_for(&self, vault_id: Option<&str>) -> AppResult<Arc<Store>> {
+        match vault_id {
+            None => Ok(self.store.clone()),
+            Some(id) => self.vaults.get_store(id),
         }
     }
 
@@ -389,7 +431,9 @@ impl Connector {
         visited: &'a mut std::collections::HashSet<String>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = AppResult<Connected>> + Send + 'a>> {
         Box::pin(async move {
-            let mut t = build_target(&self.store, target)?;
+            // All lookups of this target (host, group, identity, key, jump host) use one store.
+            let store = self.store_for(vault_id_of(target))?;
+            let mut t = build_target(&store, target)?;
             if depth > 5 {
                 return Err("Zu viele verschachtelte Jump-Hosts".into());
             }
@@ -431,7 +475,7 @@ impl Connector {
                     (self.log)("Verbinde über Jump-Host …".into());
                     let jump = self
                         .connect_inner(
-                            &json!({ "hostId": jump_id }),
+                            &host_target(&jump_id, t.vault_id.as_deref()),
                             &ConnectOptions { want_forwarded: false },
                             depth + 1,
                             visited,
@@ -473,7 +517,7 @@ impl Connector {
                 }
             };
 
-            let auth = self.authenticate(&mut handle, &mut t).await.map_err(|e| {
+            let auth = self.authenticate(&store, &mut handle, &mut t).await.map_err(|e| {
                 // A dropped connection mid-auth (e.g. server's MaxAuthTries) surfaces as a channel error.
                 if handle.is_closed() && e.code.is_none() {
                     AppError::with_code(
@@ -539,12 +583,12 @@ impl Connector {
         }
     }
 
-    async fn authenticate(&self, h: &mut SshHandle, t: &mut Target) -> AppResult<()> {
-        within_auth_timeout(AUTH_TIMEOUT, self.authenticate_inner(h, t)).await
+    async fn authenticate(&self, store: &Store, h: &mut SshHandle, t: &mut Target) -> AppResult<()> {
+        within_auth_timeout(AUTH_TIMEOUT, self.authenticate_inner(store, h, t)).await
     }
 
     #[allow(unused_assignments)] // `methods` is updated by every attempt; the last update may go unread
-    async fn authenticate_inner(&self, h: &mut SshHandle, t: &mut Target) -> AppResult<()> {
+    async fn authenticate_inner(&self, store: &Store, h: &mut SshHandle, t: &mut Target) -> AppResult<()> {
         if t.username.is_empty() {
             let r = self
                 .prompter
@@ -581,7 +625,7 @@ impl Connector {
         // 1) stored private key
         if let Some(key_id) = t.key_id.clone().filter(|_| allows(&methods, MethodKind::PublicKey)) {
             let key_id = &key_id;
-            if let Some(k) = self.store.get_resolved("keys", key_id)? {
+            if let Some(k) = store.get_resolved("keys", key_id)? {
                 let pem = k["privateKey"].as_str().unwrap_or("").to_string();
                 if !pem.is_empty() {
                     let mut pass = k["passphrase"].as_str().unwrap_or("").to_string();

@@ -98,12 +98,12 @@
     return [...set].sort();
   }
 
-  function descendantGroupIds(gid) {
+  function descendantGroupIds(gid, st = S()) {
     const out = new Set([gid]);
     let added = true;
     while (added) {
       added = false;
-      for (const g of S().groups) if (g.parentId && out.has(g.parentId) && !out.has(g.id)) { out.add(g.id); added = true; }
+      for (const g of st.groups) if (g.parentId && out.has(g.parentId) && !out.has(g.id)) { out.add(g.id); added = true; }
     }
     return out;
   }
@@ -182,25 +182,26 @@
     toast('Host dupliziert (Passwort wurde nicht übernommen)', 'success');
   }
 
-  async function deleteHost(host) {
+  async function deleteHost(host, src = TP.localSource) {
     if (!(await TP.confirmDialog('Host löschen?', `„${host.label || host.address}“ und zugehörige Port-Forwarding-Regeln werden gelöscht.`, { danger: true, okLabel: 'Löschen' }))) return;
-    await TP.store.remove('hosts', host.id);
+    await src.remove('hosts', host.id);
   }
 
-  async function deleteGroup(g) {
+  async function deleteGroup(g, src = TP.localSource) {
     if (!(await TP.confirmDialog('Gruppe löschen?', `„${g.name}“ wird gelöscht. Enthaltene Hosts und Untergruppen bleiben erhalten und wandern eine Ebene nach oben (in die übergeordnete Gruppe).`, { danger: true, okLabel: 'Löschen' }))) return;
     if (ui.groupId === g.id) ui.groupId = null;
-    await TP.store.remove('groups', g.id);
+    await src.remove('groups', g.id);
   }
 
   // ---- editors ---------------------------------------------------------------------
-  function groupOptions(excludeId) {
-    const exclude = excludeId ? descendantGroupIds(excludeId) : new Set();
-    return [{ value: '', label: '— keine —' }, ...S().groups.filter((g) => !exclude.has(g.id)).map((g) => ({ value: g.id, label: TP.store.groupPath(g.id) })).sort((a, b) => a.label.localeCompare(b.label))];
+  // All editors take a data source (TP.localSource or a vault source, see views/vaults.js).
+  function groupOptions(excludeId, src = TP.localSource) {
+    const exclude = excludeId ? descendantGroupIds(excludeId, src.state) : new Set();
+    return [{ value: '', label: '— keine —' }, ...src.state.groups.filter((g) => !exclude.has(g.id)).map((g) => ({ value: g.id, label: src.groupPath(g.id) })).sort((a, b) => a.label.localeCompare(b.label))];
   }
-  const keyOptions = () => [{ value: '', label: '— keiner —' }, ...S().keys.map((k) => ({ value: k.id, label: `${k.label} (${k.type || 'Schlüssel'})` }))];
-  const identityOptions = () => [{ value: '', label: '— keine —' }, ...S().identities.map((i) => ({ value: i.id, label: `${i.label || i.username}` }))];
-  const snippetOptions = () => [{ value: '', label: '— keins —' }, ...S().snippets.map((s) => ({ value: s.id, label: s.name }))];
+  const keyOptions = (src = TP.localSource) => [{ value: '', label: '— keiner —' }, ...src.state.keys.map((k) => ({ value: k.id, label: `${k.label} (${k.type || 'Schlüssel'})` }))];
+  const identityOptions = (src = TP.localSource) => [{ value: '', label: '— keine —' }, ...src.state.identities.map((i) => ({ value: i.id, label: `${i.label || i.username}` }))];
+  const snippetOptions = (src = TP.localSource) => [{ value: '', label: '— keins —' }, ...src.state.snippets.map((s) => ({ value: s.id, label: s.name }))];
 
   function envEditor(values) {
     const list = h('div', { class: 'env-list' });
@@ -218,28 +219,31 @@
     return [...el.querySelectorAll('.env-row')].map((r) => { const [k, v] = r.querySelectorAll('input'); return { key: k.value.trim(), value: v.value }; }).filter((e) => e.key);
   }
 
-  function editHost(host) {
+  // Group context of the list view only applies to the local source.
+  const defaultGroupId = (src) => (src.vaultId ? '' : ui.groupId || '');
+
+  function editHost(host, src = TP.localSource) {
     const isNew = !host;
-    const values = host ? { ...host, tags: (host.tags || []).join(', ') } : { port: 22, groupId: ui.groupId || '', useAgent: true };
-    const otherHosts = () => [{ value: '', label: '— direkt —' }, ...S().hosts.filter((x) => !host || x.id !== host.id).map((x) => ({ value: x.id, label: x.label || x.address }))];
+    const values = host ? { ...host, tags: (host.tags || []).join(', ') } : { port: 22, groupId: defaultGroupId(src), useAgent: true };
+    const otherHosts = () => [{ value: '', label: '— direkt —' }, ...src.state.hosts.filter((x) => !host || x.id !== host.id).map((x) => ({ value: x.id, label: x.label || x.address }))];
     const f = TP.form([
       { type: 'section', label: 'Allgemein' },
       { key: 'label', label: 'Bezeichnung', placeholder: 'Mein Server' },
-      { key: 'groupId', label: 'Gruppe', type: 'select', options: () => groupOptions() },
+      { key: 'groupId', label: 'Gruppe', type: 'select', options: () => groupOptions(null, src) },
       { key: 'address', label: 'Adresse (IP oder Hostname)', placeholder: '192.168.1.10', full: false },
       { key: 'port', label: 'Port', type: 'number', placeholder: '22' },
       { key: 'tags', label: 'Tags (kommagetrennt)', placeholder: 'prod, web', full: true },
       { type: 'section', label: 'Anmeldung' },
-      { key: 'identityId', label: 'Identität (aus Schlüsselbund)', type: 'select', options: identityOptions },
+      { key: 'identityId', label: 'Identität (aus Schlüsselbund)', type: 'select', options: () => identityOptions(src) },
       { key: 'username', label: 'Benutzername', placeholder: 'root' },
       { key: 'password', label: 'Passwort', type: 'password', keepHint: host && host.hasPassword ? '•••••• (gespeichert – leer lassen zum Beibehalten)' : '' },
-      { key: 'keyId', label: 'SSH-Schlüssel', type: 'select', options: keyOptions },
+      { key: 'keyId', label: 'SSH-Schlüssel', type: 'select', options: () => keyOptions(src) },
       { key: 'useAgent', label: 'SSH-Agent verwenden (falls verfügbar)', type: 'checkbox', default: true },
       { key: 'agentForwarding', label: 'Agent-Forwarding', type: 'checkbox' },
       { type: 'section', label: 'Erweitert' },
       { key: 'jumpHostId', label: 'Jump-Host', type: 'select', options: otherHosts },
       { key: 'keepAliveSeconds', label: 'Keep-Alive (Sekunden, leer = Standard)', type: 'number', placeholder: String(S().settings.keepAliveSeconds || 30) },
-      { key: 'startupSnippetId', label: 'Startbefehl (Snippet)', type: 'select', options: snippetOptions },
+      { key: 'startupSnippetId', label: 'Startbefehl (Snippet)', type: 'select', options: () => snippetOptions(src) },
       { key: 'color', label: 'Farbe', type: 'color' },
       { type: 'section', label: 'Proxy' },
       { key: 'proxyType', label: 'Proxy-Typ', type: 'select', options: [{ value: '', label: '— kein Proxy —' }, { value: 'socks5', label: 'SOCKS5' }, { value: 'http', label: 'HTTP CONNECT' }] },
@@ -282,13 +286,13 @@
         proxyUser: (v.proxyUser || '').trim(),
         proxyPassword: v.proxyPassword,
       };
-      const saved = await TP.guard(TP.store.save('hosts', item), isNew ? 'Host angelegt' : 'Gespeichert');
+      const saved = await TP.guard(src.save('hosts', item), isNew ? 'Host angelegt' : 'Gespeichert');
       if (!saved) return false;
-      if (connect) TP.term.openHost(saved);
+      if (connect) TP.term.openHost(saved, { vaultId: src.vaultId });
       return saved;
     };
     const actions = [];
-    if (!isNew) actions.push({ label: 'Löschen', danger: true, left: true, onClick: async () => { await deleteHost(host); } });
+    if (!isNew) actions.push({ label: 'Löschen', danger: true, left: true, onClick: async () => { await deleteHost(host, src); } });
     actions.push({ label: 'Abbrechen', value: null }, { label: 'Speichern & verbinden', onClick: () => save(true) }, { label: 'Speichern', primary: true, onClick: () => save(false) });
     TP.modal({ title: isNew ? 'Neuer Host' : `Host bearbeiten – ${host.label || host.address}`, width: 640, body: f.el, actions });
   }
@@ -301,31 +305,31 @@
     return `#${f(0)}${f(8)}${f(4)}`;
   }
 
-  function editGroup(g) {
+  function editGroup(g, src = TP.localSource) {
     const isNew = !g;
     const f = TP.form([
       { key: 'name', label: 'Name', placeholder: 'Produktion', full: true },
-      { key: 'parentId', label: 'Übergeordnete Gruppe', type: 'select', options: () => groupOptions(g && g.id), full: true },
+      { key: 'parentId', label: 'Übergeordnete Gruppe', type: 'select', options: () => groupOptions(g && g.id, src), full: true },
       { type: 'section', label: 'Standardwerte für Hosts dieser Gruppe' },
       { key: 'username', label: 'Benutzername', placeholder: 'leer = nicht vorgeben' },
       { key: 'port', label: 'Port', type: 'number' },
-      { key: 'identityId', label: 'Identität', type: 'select', options: identityOptions },
-      { key: 'keyId', label: 'SSH-Schlüssel', type: 'select', options: keyOptions },
-      { key: 'jumpHostId', label: 'Jump-Host', type: 'select', options: () => [{ value: '', label: '— direkt —' }, ...S().hosts.map((x) => ({ value: x.id, label: x.label || x.address }))] },
-      { key: 'startupSnippetId', label: 'Startbefehl (Snippet)', type: 'select', options: snippetOptions },
-    ], g || { parentId: ui.groupId || '' });
+      { key: 'identityId', label: 'Identität', type: 'select', options: () => identityOptions(src) },
+      { key: 'keyId', label: 'SSH-Schlüssel', type: 'select', options: () => keyOptions(src) },
+      { key: 'jumpHostId', label: 'Jump-Host', type: 'select', options: () => [{ value: '', label: '— direkt —' }, ...src.state.hosts.map((x) => ({ value: x.id, label: x.label || x.address }))] },
+      { key: 'startupSnippetId', label: 'Startbefehl (Snippet)', type: 'select', options: () => snippetOptions(src) },
+    ], g || { parentId: defaultGroupId(src) });
     TP.modal({
       title: isNew ? 'Neue Gruppe' : `Gruppe bearbeiten – ${g.name}`,
       width: 560,
       body: h('div', null, f.el, h('p', { class: 'help' }, 'Hosts übernehmen leere Felder aus ihrer Gruppe (und übergeordneten Gruppen).')),
       actions: [
-        ...(isNew ? [] : [{ label: 'Löschen', danger: true, left: true, onClick: async () => { await deleteGroup(g); } }]),
+        ...(isNew ? [] : [{ label: 'Löschen', danger: true, left: true, onClick: async () => { await deleteGroup(g, src); } }]),
         { label: 'Abbrechen', value: null },
         {
           label: 'Speichern', primary: true, onClick: async () => {
             const v = f.read();
             if (!v.name.trim()) { toast('Bitte einen Namen angeben', 'error'); return false; }
-            return TP.guard(TP.store.save('groups', { ...(g ? { id: g.id } : {}), name: v.name.trim(), parentId: v.parentId || null, username: v.username.trim(), port: v.port, identityId: v.identityId || null, keyId: v.keyId || null, jumpHostId: v.jumpHostId || null, startupSnippetId: v.startupSnippetId || null }), 'Gespeichert');
+            return TP.guard(src.save('groups', { ...(g ? { id: g.id } : {}), name: v.name.trim(), parentId: v.parentId || null, username: v.username.trim(), port: v.port, identityId: v.identityId || null, keyId: v.keyId || null, jumpHostId: v.jumpHostId || null, startupSnippetId: v.startupSnippetId || null }), 'Gespeichert');
           },
         },
       ],
@@ -368,5 +372,5 @@
   }
 
   TP.views = TP.views || {};
-  TP.views.hosts = { render, editHost, editGroup, importSshConfig };
+  TP.views.hosts = { render, editHost, editGroup, deleteHost, deleteGroup, importSshConfig };
 })(window.TP);

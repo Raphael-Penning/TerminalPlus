@@ -50,7 +50,9 @@ pub fn default_settings() -> Value {
         "sftpShowHidden": false,
         "hostView": "grid",
         "backspace": "del",
-        "autoReconnect": false
+        "autoReconnect": false,
+        "vaultAutoLockMinutes": 15,
+        "vaultLockOnScreenLock": true
     })
 }
 
@@ -59,10 +61,13 @@ pub fn new_id() -> String {
 }
 
 fn now_iso() -> String {
-    // RFC 3339 without external crates.
-    let d = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
+    iso_from_system_time(std::time::SystemTime::now())
+}
+
+/// RFC 3339 with milliseconds, UTC, without external crates. Fixed width, so
+/// string comparison equals time comparison (vault merge relies on this).
+pub fn iso_from_system_time(t: std::time::SystemTime) -> String {
+    let d = t.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     let secs = d.as_secs() as i64;
     let (days, rem) = (secs.div_euclid(86400), secs.rem_euclid(86400));
     let (h, m, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
@@ -433,6 +438,45 @@ impl Store {
 
     pub fn now_iso() -> String {
         now_iso()
+    }
+
+    /// All items of a collection with secret fields decrypted, timestamps kept.
+    /// Only for vault payloads; never sent to the renderer.
+    pub fn export_resolved(&self, collection: &str) -> AppResult<Vec<Value>> {
+        Self::check(collection)?;
+        self.all(collection)
+            .into_iter()
+            .map(|mut item| {
+                for f in secret_fields(collection) {
+                    if let Some(enc) = item.get(*f).and_then(|v| v.as_str()).map(str::to_owned) {
+                        item[*f] = Value::String(self.secrets.decrypt(&enc)?);
+                    }
+                }
+                Ok(item)
+            })
+            .collect::<AppResult<Vec<Value>>>()
+    }
+
+    /// Replaces a whole collection with resolved items (see [`Store::export_resolved`]).
+    /// Secret fields are encrypted again; `id`, `createdAt` and `updatedAt` are kept as given.
+    pub fn import_resolved(&self, collection: &str, items: Vec<Value>) -> AppResult<()> {
+        Self::check(collection)?;
+        let mut encrypted = Vec::with_capacity(items.len());
+        for mut item in items {
+            if !item.is_object() {
+                return Err("Ungültiges Objekt".into());
+            }
+            for f in secret_fields(collection) {
+                if let Some(Value::String(s)) = item.get(*f).cloned() {
+                    item[*f] = Value::String(self.secrets.encrypt(&s)?);
+                }
+            }
+            encrypted.push(item);
+        }
+        self.mutate(|data| {
+            data.insert(collection.into(), Value::Array(encrypted));
+            Ok(())
+        })
     }
 }
 

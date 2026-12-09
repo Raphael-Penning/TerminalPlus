@@ -7,6 +7,7 @@ pub mod forwards;
 pub mod keys;
 pub mod knownhosts;
 pub mod localfs;
+pub mod oslock;
 pub mod prompt;
 pub mod secrets;
 pub mod sessions;
@@ -14,6 +15,7 @@ pub mod sftp;
 pub mod ssh;
 pub mod sshconfig;
 pub mod store;
+pub mod vault;
 
 use std::sync::Arc;
 

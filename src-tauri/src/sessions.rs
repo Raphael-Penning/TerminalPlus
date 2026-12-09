@@ -21,7 +21,7 @@ use tokio::sync::{mpsc, Notify};
 
 use crate::error::{AppError, AppResult};
 use crate::prompt::{SharedPrompter, TaggedPrompter};
-use crate::ssh::{build_target, ConnectOptions, Connector, SshHandle, Target};
+use crate::ssh::{build_target, vault_id_of, ConnectOptions, Connector, SshHandle, Target};
 use crate::store::{new_id, Store};
 
 /// Event sent to the frontend for one session.
@@ -404,10 +404,18 @@ async fn run_ssh(ctx: SshCtx, target: Value, cols: u16, rows: u16, rx: mpsc::Unb
         detail: None,
     });
 
-    let pre = match build_target(&ctx.store, &target) {
+    // Items of a vault target come from the vault's store; a locked vault fails here.
+    let store = match ctx.connector.store_for(vault_id_of(&target)) {
+        Ok(store) => store,
+        Err(e) => return fail(&ctx, None, &e.message),
+    };
+    let pre = match build_target(&store, &target) {
         Ok(t) => t,
         Err(e) => return fail(&ctx, None, &e.message),
     };
+    // The startup snippet is read before connecting, from the same store as the host.
+    let startup_text = startup_script(&store, pre.startup_snippet_id.as_deref());
+    drop(store);
 
     let log_sink = ctx.sink.clone();
     let log: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |line: String| {
@@ -427,6 +435,7 @@ async fn run_ssh(ctx: SshCtx, target: Value, cols: u16, rows: u16, rx: mpsc::Unb
             let hid = ctx.store.add_history(json!({
                 "type": "ssh",
                 "hostId": pre.host_id,
+                "vaultId": pre.vault_id,
                 "label": pre.label,
                 "address": address_of(&pre),
                 "startedAt": Store::now_iso(),
@@ -438,6 +447,7 @@ async fn run_ssh(ctx: SshCtx, target: Value, cols: u16, rows: u16, rx: mpsc::Unb
     let hid = ctx.store.add_history(json!({
         "type": "ssh",
         "hostId": connected.target.host_id,
+        "vaultId": connected.target.vault_id,
         "label": connected.target.label,
         "address": address_of(&connected.target),
         "startedAt": Store::now_iso(),
@@ -467,7 +477,7 @@ async fn run_ssh(ctx: SshCtx, target: Value, cols: u16, rows: u16, rx: mpsc::Unb
     // space must never stop the loop that drains inbound data.
     let (mut read_half, write_half) = ch.split();
     let write_half = Arc::new(write_half);
-    let startup = startup_script(&ctx.store, connected.target.startup_snippet_id.as_deref()).map(|script| snippet_input(&script));
+    let startup = startup_text.map(|script| snippet_input(&script));
     let writer = tokio::spawn(write_loop(write_half.clone(), rx, startup, ctx.stop.clone()));
 
     let mut exit_status: Option<u32> = None;

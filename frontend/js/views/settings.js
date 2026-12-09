@@ -67,6 +67,10 @@
         h('h3', null, 'SFTP'),
         row('Versteckte Dateien anzeigen', toggle('sftpShowHidden')),
 
+        h('h3', null, 'Vaults'),
+        row('Auto-Lock nach Inaktivität (Minuten)', number('vaultAutoLockMinutes', 0, 1440), '0 = aus. Standard: 15 Minuten. Laufende SSH-Sitzungen und Forwards bleiben beim Sperren bestehen.'),
+        row('Beim Sperren des Systems sperren', toggle('vaultLockOnScreenLock'), 'Gilt für Windows (Win+L), die macOS-Bildschirmsperre und Linux-Session-Locks.'),
+
         h('h3', null, 'Daten'),
         row('Speicherort', h('code', { class: 'small' }, TP.state.info.userData || ''), 'Passwörter, Passphrasen und private Schlüssel werden mit dem macOS-Schlüsselbund verschlüsselt.'),
         row('SSH-Agent', h('span', { class: TP.state.info.agent ? 'ok-text' : 'muted' }, TP.state.info.agent ? 'Verfügbar' : 'Nicht gefunden (SSH_AUTH_SOCK)')),

@@ -17,6 +17,7 @@ use terminalplus_lib::secrets::{MemorySource, SecretBox};
 use terminalplus_lib::sessions::{SessionEvent, SessionManager};
 use terminalplus_lib::ssh::{ConnectOptions, Connector};
 use terminalplus_lib::store::Store;
+use terminalplus_lib::vault::{KdfParams, LockReason, MemoryPasswordStore, VaultManager};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -355,7 +356,7 @@ async fn local_and_dynamic_forwarding() {
     let lp = free_port();
     let local = store.upsert("forwards", json!({ "type": "local", "hostId": host, "bindAddress": "127.0.0.1", "bindPort": lp, "destHost": "127.0.0.1", "destPort": target })).unwrap();
     let lid = local["id"].as_str().unwrap().to_string();
-    let st = fm.start(&lid).await.expect("start local");
+    let st = fm.start(&lid, None).await.expect("start local");
     assert_eq!(st[&lid]["state"], "running");
     assert_eq!(read_all(TcpStream::connect(("127.0.0.1", lp)).await.unwrap()).await, "FORWARD_OK");
 
@@ -367,7 +368,7 @@ async fn local_and_dynamic_forwarding() {
         )
         .unwrap();
     let did = dynamic["id"].as_str().unwrap().to_string();
-    fm.start(&did).await.expect("start dynamic");
+    fm.start(&did, None).await.expect("start dynamic");
     let mut s = TcpStream::connect(("127.0.0.1", dp)).await.unwrap();
     s.write_all(&[5, 1, 0]).await.unwrap();
     let mut rep = [0u8; 2];
@@ -420,7 +421,7 @@ async fn stop_while_connecting_leaks_nothing() {
 
     let fm2 = fm.clone();
     let rid2 = rid.clone();
-    let pending = tokio::spawn(async move { fm2.start(&rid2).await });
+    let pending = tokio::spawn(async move { fm2.start(&rid2, None).await });
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(fm.status()[&rid]["state"], "connecting");
     fm.stop(&rid, None).await;
@@ -435,7 +436,7 @@ async fn stop_while_connecting_leaks_nothing() {
     assert!(TcpStream::connect(("127.0.0.1", lp)).await.is_err(), "no orphaned listener");
 
     // Restart works (host key now known → no prompt).
-    let st = fm.start(&rid).await.expect("restart");
+    let st = fm.start(&rid, None).await.expect("restart");
     assert_eq!(st[&rid]["state"], "running");
     assert_eq!(read_all(TcpStream::connect(("127.0.0.1", lp)).await.unwrap()).await, "FORWARD_OK");
     fm.stop_all().await;
@@ -473,4 +474,56 @@ async fn sftp_roundtrip() {
     sftp.remove(&id, "/tp-dir2", true).await.unwrap();
     sftp.remove(&id, "/tp-test.txt", false).await.unwrap();
     sftp.close(&id).await;
+}
+
+// ---------------------------------------------------------------------------
+// shared vaults
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_host_connects_and_locked_vault_is_refused() {
+    let (port, _) = start_server().await;
+    let dir = std::env::temp_dir().join(format!("tp-int-vault-{}", terminalplus_lib::store::new_id()));
+    let vaults = Arc::new(
+        VaultManager::new(Vec::new(), Box::new(MemoryPasswordStore::default()), Box::new(|_| {})).with_kdf_params(KdfParams {
+            m_cost: 8,
+            t_cost: 1,
+            p_cost: 1,
+        }),
+    );
+    let vid = vaults.create(&dir.join("team.tpvault"), "Team", "geheim", None, false).unwrap().id;
+    let host = vaults
+        .upsert(
+            &vid,
+            "hosts",
+            json!({ "label": "test", "address": "127.0.0.1", "port": port, "username": "tp", "password": "test", "useAgent": false }),
+        )
+        .unwrap();
+    let target = json!({ "hostId": host["id"], "vaultId": vid });
+    // Known hosts stay in the local store, so the host key is asked once.
+    let conn = Connector::with_vaults(mem_store(), accept_all(1), vaults.clone());
+
+    let c = conn
+        .connect(&target, ConnectOptions { want_forwarded: false })
+        .await
+        .expect("connect via vault");
+    assert_eq!(c.target.vault_id.as_deref(), Some(vid.as_str()));
+    c.close().await;
+
+    // Locked: the target is refused before anything is connected.
+    vaults.lock(&vid, LockReason::Manual);
+    let err = conn
+        .connect(&target, ConnectOptions { want_forwarded: false })
+        .await
+        .err()
+        .expect("locked vault");
+    assert_eq!(err.code.as_deref(), Some("VAULT_LOCKED"));
+
+    // Unlocked again: the same target connects.
+    vaults.unlock(&vid, Some("geheim"), None, None).unwrap();
+    let c = conn
+        .connect(&target, ConnectOptions { want_forwarded: false })
+        .await
+        .expect("reconnect after unlock");
+    c.close().await;
+    let _ = std::fs::remove_dir_all(&dir);
 }

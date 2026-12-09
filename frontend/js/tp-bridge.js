@@ -52,6 +52,12 @@
     };
   }
 
+  // Adds vaultId only when given, so local calls keep their exact argument objects.
+  function withVault(args, vaultId) {
+    if (vaultId) args.vaultId = vaultId;
+    return args;
+  }
+
   const platform = (navigator.userAgent.includes('Mac') ? 'macos' : navigator.userAgent.includes('Windows') ? 'windows' : 'linux');
 
   window.tp = {
@@ -114,18 +120,42 @@
       pathForFile: () => null,
     },
     forward: {
-      start: (id) => call('forward_start', { id }),
-      stop: (id) => call('forward_stop', { id }),
+      // vaultId is only sent for forwards that live in a shared vault.
+      start: (id, vaultId) => call('forward_start', vaultId ? { id, vaultId } : { id }),
+      stop: (id, vaultId) => call('forward_stop', vaultId ? { id, vaultId } : { id }),
       status: () => call('forward_status'),
       onStatus: (fn) => on('forward:status', fn),
       onError: (fn) => on('forward:error', (p) => fn(p.id, p.error)),
     },
     keys: {
-      generate: (opts) => call('keys_generate', { opts }),
-      import: (opts) => call('keys_import', { opts }),
+      generate: (opts, vaultId) => call('keys_generate', withVault({ opts }, vaultId)),
+      import: (opts, vaultId) => call('keys_import', withVault({ opts }, vaultId)),
+      // Only reads the file; the caller saves the result with keys.import (vault-aware).
       importFile: () => call('keys_import_file'),
-      exportPrivate: (id) => call('keys_export_private', { id }),
-      installOnHost: (keyId, hostId) => call('keys_install_on_host', { keyId, hostId }),
+      exportPrivate: (id, vaultId) => call('keys_export_private', withVault({ id }, vaultId)),
+      installOnHost: (keyId, hostId, vaultId) => call('keys_install_on_host', withVault({ keyId, hostId }, vaultId)),
+    },
+    // Shared vaults (.tpvault files). Items live in the vault, the Rust side owns the crypto.
+    vault: {
+      list: () => call('vault_list'),
+      create: (opts) => call('vault_create', { path: opts.path, name: opts.name, password: opts.password, keyfilePath: opts.keyfilePath || null, remember: !!opts.remember }),
+      addExisting: (path) => call('vault_add_existing', { path }),
+      unlock: (opts) => call('vault_unlock', { id: opts.id, password: opts.password ?? null, keyfilePath: opts.keyfilePath || null, remember: opts.remember == null ? null : !!opts.remember }),
+      lock: (id) => call('vault_lock', { id }),
+      lockAll: () => call('vault_lock_all'),
+      forget: (id) => call('vault_forget', { id }),
+      snapshot: (id) => call('vault_snapshot', { id }),
+      upsert: (id, collection, item) => call('vault_upsert', { id, collection, item }),
+      remove: (id, collection, itemId) => call('vault_remove', { id, collection, itemId }),
+      rename: (id, name) => call('vault_rename', { id, name }),
+      changeCredentials: (id, password, keyfilePath) => call('vault_change_credentials', { id, password, keyfilePath: keyfilePath || null }),
+      copyFromLocal: (id, collection, itemId) => call('vault_copy_from_local', { id, collection, itemId }),
+      generateKeyfile: (path) => call('vault_generate_keyfile', { path }),
+      touch: () => call('vault_touch'),
+      saveFileDialog: (defaultName, filters) => call('dialog_save_file', { defaultName, filters: filters || null }),
+      onChanged: (fn) => on('vault:changed', (p) => fn(p)),
+      onLocked: (fn) => on('vault:locked', (p) => fn(p)),
+      onError: (fn) => on('vault:error', (p) => fn(p)),
     },
     knownHosts: {
       importSystem: () => call('knownhosts_import_system'),

@@ -32,6 +32,12 @@
   }
 
   function reconnect(e, host) {
+    // Vault hosts live in the vault, not in the local host list: connect through the vault
+    // (a locked vault reports VAULT_LOCKED). Never fall back to an ad-hoc login here.
+    if (e.vaultId) {
+      if (e.hostId) TP.term.openHost({ id: e.hostId, label: e.label, address: e.address }, { vaultId: e.vaultId });
+      return;
+    }
     if (host) TP.term.openHost(host);
     else {
       const t = TP.store.parseQuick(e.address);

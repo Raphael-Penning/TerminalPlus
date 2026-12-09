@@ -265,7 +265,8 @@
 
   // ---- open a browser tab ---------------------------------------------------------------
   async function open(target) {
-    const label = target.hostId ? (TP.store.byId('hosts', target.hostId) || {}).label : target.label || target.address;
+    // Vault hosts are not in the local state; their labels come from the vault cache.
+    const label = target.vaultId ? TP.vaults.labelOf(target.vaultId, target.hostId) : target.hostId ? (TP.store.byId('hosts', target.hostId) || {}).label : target.label || target.address;
     const el = h('div', { class: 'workspace sftp-ws' }, h('div', { class: 'sftp-connecting' }, h('div', { class: 'spinner' }), `Verbinde SFTP mit ${label || ''} …`));
     const tab = { id: 's' + Date.now().toString(36), kind: 'sftp', title: `SFTP · ${label || ''}`, el, panes: [] };
     TP.term.addTab(tab);

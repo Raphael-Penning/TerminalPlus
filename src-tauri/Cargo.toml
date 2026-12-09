@@ -1,6 +1,6 @@
 [package]
 name = "terminalplus"
-version = "1.0.0"
+version = "1.1.0"
 description = "SSH client and terminal"
 authors = ["Raphael Penning"]
 license = "MIT"
@@ -18,8 +18,10 @@ tauri-build = { version = "2", features = [] }
 aes-gcm = "0.10.3"
 anyhow = "1.0.105"
 arboard = "3.7.0"
+argon2 = "0.5"
 async-trait = "0.1.92"
 base64 = "0.22"
+chacha20poly1305 = "0.10"
 dirs = "6"
 futures = "0.3.34"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
@@ -38,6 +40,13 @@ thiserror = "2.0.21"
 tokio = { version = "1.53.3", features = ["full"] }
 trash = "5.2.3"
 uuid = { version = "1.20.0", features = ["v4"] }
+zeroize = "1"
 
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 tauri-plugin-single-instance = "2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_StationsAndDesktops", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation"] }

@@ -411,8 +411,10 @@
 
   function openLocal(cwd) { return openTerminal({ kind: 'local', title: 'Lokal', cwd }); }
 
-  function openHost(host) {
-    return openTerminal({ kind: 'ssh', title: host.label || host.address, target: { hostId: host.id }, hostId: host.id });
+  // opts.vaultId: the host lives in a shared vault, resolved by the backend in that vault's store.
+  function openHost(host, opts = {}) {
+    const target = opts.vaultId ? { vaultId: opts.vaultId, hostId: host.id } : { hostId: host.id };
+    return openTerminal({ kind: 'ssh', title: host.label || host.address, target, hostId: host.id });
   }
 
   function openAdhoc(target) {

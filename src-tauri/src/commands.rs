@@ -3,24 +3,28 @@
 
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::ipc::Channel;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
 use crate::error::{AppError, AppResult};
-use crate::forwards::ForwardManager;
+use crate::forwards::{forward_key, ForwardManager};
 use crate::prompt::PendingPrompts;
 use crate::sessions::{SessionEvent, SessionManager};
 use crate::sftp::SftpManager;
-use crate::ssh::{ConnectOptions, Connector};
+use crate::ssh::{host_target, ConnectOptions, Connector};
 use crate::store::Store;
+use crate::vault::{generate_keyfile, LockReason, Locked, VaultManager, VaultSnapshot, VaultSummary};
 use crate::{keys, knownhosts, localfs, sshconfig};
 
 pub struct AppState {
     pub store: Arc<Store>,
     pub connector: Arc<Connector>,
+    /// Shared vaults (`.tpvault` files). Shares the registry with `connector`.
+    pub vaults: Arc<VaultManager>,
     pub pending: PendingPrompts,
     pub sessions: Arc<SessionManager>,
     pub sftp: Arc<SftpManager>,
@@ -74,7 +78,11 @@ pub fn settings_get(st: S) -> Value {
 }
 
 #[tauri::command]
-pub fn settings_set(st: S, patch: Value) -> AppResult<Value> {
+pub fn settings_set(st: S, mut patch: Value) -> AppResult<Value> {
+    // The vault registry is owned by the backend (see `VaultManager`), never by the renderer.
+    if let Value::Object(map) = &mut patch {
+        map.remove("vaults");
+    }
     st.store.set_settings(patch)
 }
 
@@ -203,13 +211,14 @@ pub fn local_open(app: AppHandle, path: String) -> AppResult<bool> {
 // ---- forwards ------------------------------------------------------------------------
 
 #[tauri::command]
-pub async fn forward_start(st: S<'_>, id: String) -> AppResult<Value> {
-    st.forwards.start(&id).await
+pub async fn forward_start(st: S<'_>, id: String, vault_id: Option<String>) -> AppResult<Value> {
+    st.forwards.start(&id, vault_id.as_deref()).await
 }
 #[tauri::command]
-pub async fn forward_stop(st: S<'_>, id: String) -> AppResult<Value> {
-    st.pending.cancel_matching("forwardId", &id);
-    Ok(st.forwards.stop(&id, None).await)
+pub async fn forward_stop(st: S<'_>, id: String, vault_id: Option<String>) -> AppResult<Value> {
+    let key = forward_key(&id, vault_id.as_deref());
+    st.pending.cancel_matching("forwardId", &key);
+    Ok(st.forwards.stop(&key, None).await)
 }
 #[tauri::command]
 pub fn forward_status(st: S) -> Value {
@@ -240,8 +249,16 @@ fn bits_of(v: &Option<Value>) -> Option<u32> {
     }
 }
 
+/// Writes an item to the local store, or to the shared vault `vault_id` (saved to its file at once).
+fn write_item(vaults: &VaultManager, local: &Store, vault_id: Option<&str>, collection: &str, item: Value) -> AppResult<Value> {
+    match vault_id {
+        Some(id) => vaults.upsert(id, collection, item),
+        None => local.upsert(collection, item),
+    }
+}
+
 #[tauri::command]
-pub async fn keys_generate(st: S<'_>, opts: GenerateOpts) -> AppResult<Value> {
+pub async fn keys_generate(st: S<'_>, opts: GenerateOpts, vault_id: Option<String>) -> AppResult<Value> {
     let key_type = if opts.key_type.is_empty() {
         "ed25519".to_string()
     } else {
@@ -253,7 +270,7 @@ pub async fn keys_generate(st: S<'_>, opts: GenerateOpts) -> AppResult<Value> {
     let k = tauri::async_runtime::spawn_blocking(move || keys::generate(&key_type, bits, &comment, &pass))
         .await
         .map_err(|e| AppError::new(e.to_string()))??;
-    let store = st.store.clone();
+    let (store, vaults) = (st.store.clone(), st.vaults.clone());
     let label = if opts.label.is_empty() {
         format!("{}-Schlüssel", k.key_type)
     } else {
@@ -261,7 +278,10 @@ pub async fn keys_generate(st: S<'_>, opts: GenerateOpts) -> AppResult<Value> {
     };
     let encrypted = !opts.passphrase.is_empty();
     tauri::async_runtime::spawn_blocking(move || {
-        store.upsert(
+        write_item(
+            &vaults,
+            &store,
+            vault_id.as_deref(),
             "keys",
             json!({ "label": label, "type": k.key_type, "privateKey": k.private_key, "publicKey": k.public_key,
                     "fingerprint": k.fingerprint, "passphrase": opts.passphrase, "encrypted": encrypted, "generated": true }),
@@ -284,7 +304,7 @@ pub struct ImportOpts {
 }
 
 #[tauri::command]
-pub async fn keys_import(st: S<'_>, opts: ImportOpts) -> AppResult<Value> {
+pub async fn keys_import(st: S<'_>, opts: ImportOpts, vault_id: Option<String>) -> AppResult<Value> {
     let k = keys::import(&opts.private_key, &opts.passphrase)?;
     let label = if opts.label.trim().is_empty() {
         format!("Importierter {}-Schlüssel", k.key_type)
@@ -296,8 +316,8 @@ pub async fn keys_import(st: S<'_>, opts: ImportOpts) -> AppResult<Value> {
     if let Some(id) = opts.id {
         item["id"] = json!(id);
     }
-    let store = st.store.clone();
-    tauri::async_runtime::spawn_blocking(move || store.upsert("keys", item))
+    let (store, vaults) = (st.store.clone(), st.vaults.clone());
+    tauri::async_runtime::spawn_blocking(move || write_item(&vaults, &store, vault_id.as_deref(), "keys", item))
         .await
         .map_err(|e| AppError::new(e.to_string()))?
 }
@@ -322,9 +342,10 @@ pub async fn keys_import_file(app: AppHandle) -> AppResult<Option<Value>> {
 }
 
 #[tauri::command]
-pub async fn keys_export_private(app: AppHandle, st: S<'_>, id: String) -> AppResult<bool> {
+pub async fn keys_export_private(app: AppHandle, st: S<'_>, id: String, vault_id: Option<String>) -> AppResult<bool> {
     let k = st
-        .store
+        .connector
+        .store_for(vault_id.as_deref())?
         .get_resolved("keys", &id)?
         .ok_or_else(|| AppError::new("Schlüssel nicht gefunden"))?;
     let label = k["label"]
@@ -376,9 +397,10 @@ fn write_private_file(path: &std::path::Path, content: &str) -> AppResult<()> {
 }
 
 #[tauri::command]
-pub async fn keys_install_on_host(st: S<'_>, key_id: String, host_id: String) -> AppResult<bool> {
+pub async fn keys_install_on_host(st: S<'_>, key_id: String, host_id: String, vault_id: Option<String>) -> AppResult<bool> {
     let k = st
-        .store
+        .connector
+        .store_for(vault_id.as_deref())?
         .get("keys", &key_id)
         .ok_or_else(|| AppError::new("Schlüssel nicht gefunden"))?;
     let public = k["publicKey"].as_str().unwrap_or("").to_string();
@@ -387,7 +409,10 @@ pub async fn keys_install_on_host(st: S<'_>, key_id: String, host_id: String) ->
     }
     let conn = st
         .connector
-        .connect(&json!({ "hostId": host_id }), ConnectOptions { want_forwarded: false })
+        .connect(
+            &host_target(&host_id, vault_id.as_deref()),
+            ConnectOptions { want_forwarded: false },
+        )
         .await?;
     let r = keys::install_public_key(&conn.handle, &public).await;
     conn.close().await;
@@ -505,6 +530,24 @@ pub async fn dialog_open_files(app: AppHandle, dirs: bool) -> AppResult<Vec<Stri
         .collect())
 }
 
+#[derive(Deserialize)]
+pub struct DialogFilter {
+    name: String,
+    extensions: Vec<String>,
+}
+
+#[tauri::command]
+pub async fn dialog_save_file(app: AppHandle, default_name: String, filters: Option<Vec<DialogFilter>>) -> AppResult<Option<String>> {
+    let mut dlg = app.dialog().file().set_file_name(default_name);
+    for f in filters.unwrap_or_default() {
+        let exts: Vec<&str> = f.extensions.iter().map(String::as_str).collect();
+        dlg = dlg.add_filter(f.name, &exts);
+    }
+    let Some(fp) = dlg.blocking_save_file() else { return Ok(None) };
+    let path = fp.into_path().map_err(|e| AppError::new(e.to_string()))?;
+    Ok(Some(path.to_string_lossy().to_string()))
+}
+
 #[tauri::command]
 pub async fn dialog_choose_dir(app: AppHandle) -> AppResult<Option<String>> {
     Ok(app
@@ -597,7 +640,7 @@ pub fn app_ready(app: AppHandle, st: S) {
             .collect();
         tauri::async_runtime::spawn(async move {
             for id in ids {
-                let _ = forwards.start(&id).await;
+                let _ = forwards.start(&id, None).await;
             }
         });
     });
@@ -606,6 +649,156 @@ pub fn app_ready(app: AppHandle, st: S) {
 #[tauri::command]
 pub fn prompt_reply(st: S, req_id: String, value: Option<Value>) {
     st.pending.resolve(&req_id, value);
+}
+
+// ---- shared vaults ---------------------------------------------------------------------
+
+/// Emits `vault:locked` for every vault that was just locked.
+pub fn emit_locked(app: &AppHandle, locked: Vec<Locked>) {
+    for l in locked {
+        let _ = app.emit("vault:locked", l);
+    }
+}
+
+/// Runs vault work that derives keys (Argon2) or touches files off the IPC thread.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> AppResult<T> + Send + 'static) -> AppResult<T> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| AppError::new(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn vault_list(st: S<'_>) -> AppResult<Vec<VaultSummary>> {
+    let vaults = st.vaults.clone();
+    blocking(move || Ok(vaults.list())).await
+}
+
+#[tauri::command]
+pub async fn vault_create(
+    st: S<'_>,
+    path: String,
+    name: String,
+    password: String,
+    keyfile_path: Option<String>,
+    remember: bool,
+) -> AppResult<VaultSummary> {
+    let vaults = st.vaults.clone();
+    blocking(move || {
+        let keyfile = keyfile_path.map(PathBuf::from);
+        vaults.create(Path::new(&path), &name, &password, keyfile.as_deref(), remember)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn vault_add_existing(st: S<'_>, path: String) -> AppResult<VaultSummary> {
+    let vaults = st.vaults.clone();
+    blocking(move || vaults.add_existing(Path::new(&path))).await
+}
+
+#[tauri::command]
+pub async fn vault_unlock(
+    st: S<'_>,
+    id: String,
+    password: Option<String>,
+    keyfile_path: Option<String>,
+    remember: Option<bool>,
+) -> AppResult<VaultSummary> {
+    let vaults = st.vaults.clone();
+    blocking(move || {
+        let keyfile = keyfile_path.map(PathBuf::from);
+        vaults.unlock(&id, password.as_deref(), keyfile.as_deref(), remember)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn vault_lock(app: AppHandle, st: S<'_>, id: String) -> AppResult<()> {
+    let vaults = st.vaults.clone();
+    let locked = blocking(move || Ok(vaults.lock(&id, LockReason::Manual).into_iter().collect::<Vec<_>>())).await?;
+    emit_locked(&app, locked);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn vault_lock_all(app: AppHandle, st: S<'_>) -> AppResult<()> {
+    let vaults = st.vaults.clone();
+    let locked = blocking(move || Ok(vaults.lock_all(LockReason::Manual))).await?;
+    emit_locked(&app, locked);
+    Ok(())
+}
+
+/// Removes the vault from the list (file kept) and stops its forwards.
+#[tauri::command]
+pub async fn vault_forget(st: S<'_>, id: String) -> AppResult<()> {
+    let vaults = st.vaults.clone();
+    let forgotten = id.clone();
+    blocking(move || vaults.forget(&forgotten)).await?;
+    st.forwards.stop_for_vault(&id).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn vault_snapshot(st: S<'_>, id: String) -> AppResult<VaultSnapshot> {
+    let vaults = st.vaults.clone();
+    blocking(move || vaults.snapshot(&id)).await
+}
+
+#[tauri::command]
+pub async fn vault_upsert(st: S<'_>, id: String, collection: String, item: Value) -> AppResult<Value> {
+    let vaults = st.vaults.clone();
+    blocking(move || vaults.upsert(&id, &collection, item)).await
+}
+
+#[tauri::command]
+pub async fn vault_remove(st: S<'_>, id: String, collection: String, item_id: String) -> AppResult<()> {
+    // Same cleanup as for local items: forwards that use a removed host or rule stop.
+    if collection == "hosts" {
+        st.forwards.stop_for_host(&item_id).await;
+    }
+    if collection == "forwards" {
+        st.forwards.stop(&forward_key(&item_id, Some(&id)), None).await;
+    }
+    let vaults = st.vaults.clone();
+    blocking(move || vaults.remove(&id, &collection, &item_id)).await
+}
+
+#[tauri::command]
+pub async fn vault_rename(st: S<'_>, id: String, name: String) -> AppResult<VaultSummary> {
+    let vaults = st.vaults.clone();
+    blocking(move || vaults.rename(&id, &name)).await
+}
+
+#[tauri::command]
+pub async fn vault_change_credentials(st: S<'_>, id: String, password: String, keyfile_path: Option<String>) -> AppResult<VaultSummary> {
+    let vaults = st.vaults.clone();
+    blocking(move || {
+        let keyfile = keyfile_path.map(PathBuf::from);
+        vaults.change_credentials(&id, &password, keyfile.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn vault_copy_from_local(st: S<'_>, id: String, collection: String, item_id: String) -> AppResult<Value> {
+    let vaults = st.vaults.clone();
+    let local = st.store.clone();
+    blocking(move || vaults.copy_from_local(&id, &local, &collection, &item_id)).await
+}
+
+#[tauri::command]
+pub async fn vault_generate_keyfile(path: String) -> AppResult<bool> {
+    blocking(move || {
+        generate_keyfile(Path::new(&path))?;
+        Ok(true)
+    })
+    .await
+}
+
+/// Activity signal from the UI; resets the idle auto-lock timer.
+#[tauri::command]
+pub fn vault_touch(st: S) {
+    st.vaults.touch();
 }
 
 #[cfg(all(test, unix))]

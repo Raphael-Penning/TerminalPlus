@@ -1,3 +1,8 @@
+## Neu in 1.1.0
+
+- **Shared Vaults:** Hosts, SSH-Schlüssel, Identitäten, Snippets und Forwards über eine verschlüsselte `.tpvault`-Datei in einem geteilten Ordner (iCloud, Dropbox, Nextcloud, SMB …) teilen, ohne Server. Master-Passwort plus optionale Schlüsseldatei (Argon2id + XChaCha20-Poly1305), Passwort optional im Schlüsselbund merken, Auto-Merge pro Eintrag bei gleichzeitigen Änderungen, Auto-Lock beim Beenden, bei Systemsperre (Win+L, macOS, Linux) und nach einstellbarer Leerlaufzeit.
+- **Überarbeitetes Design:** bessere Kontraste (WCAG AA), sichtbare Tastaturfokus-Rahmen, reduzierte Bewegung, SFTP-Tabelle passt sich schmalen Fenstern an.
+
 ## Downloads
 
 | System | Datei |
