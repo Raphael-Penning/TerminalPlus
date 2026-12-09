@@ -583,6 +583,18 @@ pub fn app_info(app: AppHandle) -> Value {
     })
 }
 
+/// Checks the latest GitHub release (see `update.rs`).
+#[tauri::command]
+pub async fn update_check(app: AppHandle, state: State<'_, crate::update::UpdateState>) -> AppResult<crate::update::UpdateInfo> {
+    crate::update::check(&app, &state).await
+}
+
+/// Downloads, verifies and installs the update found by `update_check`, then restarts.
+#[tauri::command]
+pub async fn update_install(app: AppHandle, state: State<'_, crate::update::UpdateState>) -> AppResult<()> {
+    crate::update::install(&app, &state).await
+}
+
 /// Receives the UI self-test result (only used with TP_SELFTEST=1), prints it and quits.
 #[tauri::command]
 pub fn selftest_report(app: AppHandle, result: Value) {

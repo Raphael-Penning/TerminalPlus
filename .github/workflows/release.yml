@@ -102,14 +102,19 @@ jobs:
         run: npm run vendor
 
       - name: Build and publish with Tauri
-        uses: tauri-apps/tauri-action@v1
+        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1 (pinned: this step receives the signing key)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Signs the updater artifacts (.app.tar.gz, NSIS setup, AppImage).
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         with:
           releaseId: ${{ needs.create-release.outputs.release_id }}
           tagName: ${{ github.ref_name }}
           releaseDraft: true
           args: ${{ matrix.args }}
+          # latest.json is written once by the updater-json job below.
+          includeUpdaterJson: false
 
       - name: Upload portable Windows executable
         if: matrix.platform == 'windows-latest'
@@ -117,9 +122,60 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         run: |
           VERSION=$(node -p "require('./package.json').version")
           SRC="src-tauri/target/release/terminalplus.exe"
           DEST="TerminalPlus_${VERSION}_x64_portable.exe"
           cp "$SRC" "$DEST"
-          gh release upload "$TAG" "$DEST" --clobber
+          # Signature for the portable self-update (verified by the app).
+          npx tauri signer sign "$DEST"
+          test -s "$DEST.sig"
+          gh release upload "$TAG" "$DEST" "$DEST.sig" --clobber
+
+  updater-json:
+    name: Write latest.json
+    needs: [create-release, release]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build latest.json from the signed assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          mkdir sigs && cd sigs
+          gh release download "$TAG" --repo "$REPO" --pattern '*.sig'
+          ls -l
+          base="https://github.com/$REPO/releases/download/$TAG"
+          # Exactly one signature per updater artifact; fail loudly if one is missing.
+          one() { local m=(); for f in $1; do [ -f "$f" ] && m+=("$f"); done; [ "${#m[@]}" -eq 1 ] || { echo "::error::expected one match for $1, got ${#m[@]}"; exit 1; }; echo "${m[0]}"; }
+          mac=$(one "*.app.tar.gz.sig")
+          nsis=$(one "*-setup.exe.sig")
+          # AppImage: signed directly (createUpdaterArtifacts: true) or as .tar.gz (v1-compatible).
+          appimage=$(one "*.AppImage.sig *.AppImage.tar.gz.sig")
+          portable=$(one "*_portable.exe.sig")
+          entry() { jq -n --arg url "$base/${1%.sig}" --rawfile sig "$1" '{url: $url, signature: ($sig | rtrimstr("\n"))}'; }
+          # Release notes: the "Neu in ..." section of .github/release-notes.md.
+          notes=$(awk '/^## Neu in/{on=1; next} /^## /{if(on) exit} on' ../.github/release-notes.md | sed -e '/./,$!d')
+          jq -n \
+            --arg version "$VERSION" \
+            --arg notes "$notes" \
+            --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --argjson mac "$(entry "$mac")" \
+            --argjson nsis "$(entry "$nsis")" \
+            --argjson appimage "$(entry "$appimage")" \
+            --argjson portable "$(entry "$portable")" \
+            '{version: $version, notes: $notes, pub_date: $date, platforms: {
+               "darwin-universal": $mac, "darwin-aarch64": $mac, "darwin-x86_64": $mac,
+               "linux-x86_64": $appimage,
+               "windows-x86_64": $nsis, "windows-x86_64-nsis": $nsis,
+               "windows-x86_64-portable": $portable }}' > ../latest.json
+          cd ..
+          cat latest.json
+          gh release upload "$TAG" latest.json --clobber --repo "$REPO"

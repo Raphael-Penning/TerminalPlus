@@ -179,6 +179,12 @@
       ready: () => call('app_ready'),
       selftestReport: (result) => call('selftest_report', { result }),
     },
+    update: {
+      check: () => call('update_check'),
+      install: () => call('update_install'),
+      onProgress: (fn) => on('update:progress', fn),
+      onInstalling: (fn) => on('update:installing', fn),
+    },
     onPrompt: (fn) => on('prompt:request', fn),
     replyPrompt: (reqId, value) => { call('prompt_reply', { reqId, value: value ?? null }).catch(() => {}); },
     onMenu: (fn) => on('menu:action', fn),

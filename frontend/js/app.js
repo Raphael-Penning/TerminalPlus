@@ -198,6 +198,7 @@
     renderView();
     if (TP.state.settings.openLocalOnStart) TP.term.openLocal();
     window.tp.app.ready().catch(() => {});
+    TP.updater.init();
     if (TP.state.info.selftest) setTimeout(() => TP.selftest.run(TP.state.info), 800);
   }
 

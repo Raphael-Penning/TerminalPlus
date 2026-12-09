@@ -359,3 +359,22 @@ body.resizing-row, body.resizing-row * { cursor: row-resize !important; }
 .seg.vault-tabs button { width: auto; padding: 0 12px; font-size: var(--fs-sm); white-space: nowrap; }
 .err-text { color: var(--err); }
 .vault-body { min-width: 0; }
+
+/* ---- auto-update ---- */
+.update-card { position: fixed; right: 18px; bottom: 18px; z-index: 90; width: 360px; max-width: calc(100vw - 36px); display: flex; flex-direction: column; gap: var(--s-2); padding: var(--s-4); background: var(--bg-2); border: 1px solid var(--border-2); border-left: 3px solid var(--accent); border-radius: var(--r-lg); box-shadow: var(--shadow-md); animation: update-in var(--dur) var(--ease); }
+@keyframes update-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+.update-head { display: flex; align-items: center; gap: var(--s-2); color: var(--text); }
+.update-head strong { flex: 1; font-size: var(--fs-base); }
+.update-head > svg { color: var(--accent); flex: none; }
+.update-reason { margin: 0; color: var(--warn-text); }
+.update-error { margin: 0; color: var(--err); }
+.update-error:empty { display: none; }
+.update-notes summary { cursor: pointer; font-size: var(--fs-sm); color: var(--text-2); }
+.update-notes > div { margin-top: var(--s-2); max-height: 180px; overflow: auto; white-space: pre-wrap; color: var(--text-2); }
+.update-progress { display: flex; flex-direction: column; gap: var(--s-1); }
+.update-progress[hidden] { display: none; }
+.update-bar { height: 6px; border-radius: 3px; background: var(--bg-3); overflow: hidden; }
+.update-bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width var(--dur) var(--ease); }
+.update-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--s-2); margin-top: var(--s-1); }
+.update-check { display: flex; align-items: center; gap: var(--s-3); justify-content: flex-end; flex-wrap: wrap; }
+.update-status { max-width: 340px; text-align: right; }

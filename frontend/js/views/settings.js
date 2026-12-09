@@ -31,6 +31,32 @@
       return el;
     };
 
+    const updateToggle = () => {
+      const el = h('input', { type: 'checkbox', class: 'switch', checked: s.autoUpdateCheck !== false });
+      el.addEventListener('change', async () => { await set({ autoUpdateCheck: el.checked }); TP.updater.schedule(); });
+      return el;
+    };
+    const updateCheckButton = () => {
+      const status = h('span', { class: 'small muted update-status', 'aria-live': 'polite' });
+      const btn = h('button', { class: 'btn' }, icon('refresh', 14), ' Jetzt prüfen');
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        status.className = 'small muted update-status';
+        status.textContent = 'Suche nach Updates …';
+        try {
+          const info = await TP.updater.check({ manual: true });
+          status.textContent = info.available ? `Version ${info.version} ist verfügbar.` : 'TerminalPlus ist aktuell.';
+          if (!info.available && info.mode === 'manual' && info.reason) status.textContent += ' ' + info.reason;
+        } catch (e) {
+          status.className = 'small update-status err-text';
+          status.textContent = e.message;
+        } finally {
+          btn.disabled = false;
+        }
+      });
+      return h('div', { class: 'update-check' }, status, btn);
+    };
+
     const fontOptions = [...new Set([s.fontFamily, ...FONTS])].map((f) => ({ value: f, label: f.split(',')[0] }));
     const themeCards = h('div', { class: 'theme-grid' }, Object.entries(TP.themes).map(([name, t]) => h('button', {
       class: 'theme-card' + (s.terminalTheme === name ? ' on' : ''), onclick: () => set({ terminalTheme: name }),
@@ -70,6 +96,10 @@
         h('h3', null, 'Vaults'),
         row('Auto-Lock nach Inaktivität (Minuten)', number('vaultAutoLockMinutes', 0, 1440), '0 = aus. Standard: 15 Minuten. Laufende SSH-Sitzungen und Forwards bleiben beim Sperren bestehen.'),
         row('Beim Sperren des Systems sperren', toggle('vaultLockOnScreenLock'), 'Gilt für Windows (Win+L), die macOS-Bildschirmsperre und Linux-Session-Locks.'),
+
+        h('h3', null, 'Updates'),
+        row('Automatisch nach Updates suchen', updateToggle(), 'Beim Start und alle 6 Stunden. Updates werden nur nach deiner Bestätigung installiert.'),
+        row('Version ' + (TP.state.info.version || ''), updateCheckButton()),
 
         h('h3', null, 'Daten'),
         row('Speicherort', h('code', { class: 'small' }, TP.state.info.userData || ''), 'Passwörter, Passphrasen und private Schlüssel werden mit dem macOS-Schlüsselbund verschlüsselt.'),

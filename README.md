@@ -16,6 +16,7 @@ A cross-platform SSH client and terminal written in **Rust** ([Tauri 2](https://
 - **Snippets** – reusable commands with `{{placeholders}}`, run in the active terminal or on several hosts at once
 - **Keychain** – generate Ed25519 / ECDSA / RSA keys, import keys, install a public key on a host, reusable identities
 - **Shared vaults** – share hosts, keys, identities, snippets and forwards with a team through an encrypted `.tpvault` file in any synced folder (no server). Master password plus optional key file (Argon2id + XChaCha20-Poly1305), optional remember-in-keychain, per-entry auto-merge when several devices edit at once, auto-lock on quit, on OS screen lock and after a configurable idle time
+- **Auto-update** – checks the latest GitHub release at start and every 6 hours and installs it on request without admin rights (macOS app, Windows setup and portable exe, Linux AppImage); every update is signature-checked. MSI, .deb and .rpm installs get a download link instead
 - **Secrets stay safe** – passwords, passphrases and private keys are encrypted with AES-256-GCM; the master key lives in the OS credential store (macOS Keychain, Windows Credential Manager, Linux Secret Service). Secrets are never sent to the UI.
 
 ## Install

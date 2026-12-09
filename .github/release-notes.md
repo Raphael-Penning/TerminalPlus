@@ -1,7 +1,8 @@
-## Neu in 1.1.0
+## Neu in 1.2.0
 
-- **Shared Vaults:** Hosts, SSH-Schlüssel, Identitäten, Snippets und Forwards über eine verschlüsselte `.tpvault`-Datei in einem geteilten Ordner (iCloud, Dropbox, Nextcloud, SMB …) teilen, ohne Server. Master-Passwort plus optionale Schlüsseldatei (Argon2id + XChaCha20-Poly1305), Passwort optional im Schlüsselbund merken, Auto-Merge pro Eintrag bei gleichzeitigen Änderungen, Auto-Lock beim Beenden, bei Systemsperre (Win+L, macOS, Linux) und nach einstellbarer Leerlaufzeit.
-- **Überarbeitetes Design:** bessere Kontraste (WCAG AA), sichtbare Tastaturfokus-Rahmen, reduzierte Bewegung, SFTP-Tabelle passt sich schmalen Fenstern an.
+- **Automatische Updates:** TerminalPlus sucht beim Start und alle 6 Stunden nach einer neuen Version und installiert sie auf Wunsch selbst, ohne Administratorrechte (macOS-App, Windows-Setup und portable .exe, Linux-AppImage). Jedes Update ist signiert und wird vor der Installation geprüft. Abschaltbar unter Einstellungen → Updates.
+
+**Hinweis:** Versionen bis 1.1.0 haben noch keinen Updater. Diese Version einmal manuell installieren, danach kommen Updates automatisch.
 
 ## Downloads
 

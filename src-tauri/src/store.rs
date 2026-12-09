@@ -52,7 +52,8 @@ pub fn default_settings() -> Value {
         "backspace": "del",
         "autoReconnect": false,
         "vaultAutoLockMinutes": 15,
-        "vaultLockOnScreenLock": true
+        "vaultLockOnScreenLock": true,
+        "autoUpdateCheck": true
     })
 }
 

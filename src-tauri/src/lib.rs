@@ -15,6 +15,7 @@ pub mod sftp;
 pub mod ssh;
 pub mod sshconfig;
 pub mod store;
+pub mod update;
 pub mod vault;
 
 use std::sync::Arc;

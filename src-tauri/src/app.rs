@@ -289,15 +289,21 @@ fn begin_quit(app: &AppHandle) {
     }
 }
 
-/// Stops terminals synchronously, closes SFTP and forwards asynchronously (never
-/// blocking the event loop), then exits. A timeout guarantees the exit happens.
-fn finish_quit(app: &AppHandle) {
-    let quit = app.state::<QuitState>();
-    quit.confirmed.store(true, Ordering::SeqCst);
+/// Synchronous part of every exit (quit, update restart): marks the quit as confirmed,
+/// locks all vaults (zeroizing their keys), cancels prompts and stops terminals.
+pub(crate) fn prepare_exit(app: &AppHandle) {
+    app.state::<QuitState>().confirmed.store(true, Ordering::SeqCst);
     let st = app.state::<AppState>();
     commands::emit_locked(app, st.vaults.lock_all(LockReason::Quit));
     st.pending.cancel_all();
     st.sessions.close_all();
+}
+
+/// Stops terminals synchronously, closes SFTP and forwards asynchronously (never
+/// blocking the event loop), then exits. A timeout guarantees the exit happens.
+fn finish_quit(app: &AppHandle) {
+    prepare_exit(app);
+    let st = app.state::<AppState>();
     let (sftp, fw) = (st.sftp.clone(), st.forwards.clone());
     let h = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -323,8 +329,14 @@ pub fn run() {
     let app = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             app.manage(QuitState::default());
+            app.manage(crate::update::UpdateState::default());
+            // Leftover of a portable self-update.
+            crate::update::cleanup_old_exe();
+            #[cfg(debug_assertions)]
+            crate::update::debug_autorun(app.handle());
             let handle = app.handle().clone();
             let data_dir = app.path().app_data_dir()?;
             let store = Arc::new(Store::open(
@@ -461,6 +473,8 @@ pub fn run() {
             commands::app_info,
             commands::open_external,
             commands::app_ready,
+            commands::update_check,
+            commands::update_install,
             commands::prompt_reply,
             commands::selftest_report,
         ])
@@ -468,9 +482,10 @@ pub fn run() {
         .expect("error while building TerminalPlus");
 
     app.run(|app, event| {
-        if let RunEvent::ExitRequested { api, .. } = event {
-            // Already confirmed (our own app.exit after cleanup): let it through.
-            if app.state::<QuitState>().confirmed.load(Ordering::SeqCst) {
+        if let RunEvent::ExitRequested { api, code, .. } = event {
+            // Already confirmed (our own app.exit after cleanup) or a restart after an
+            // update (which cannot be prevented anyway): let it through.
+            if code == Some(tauri::RESTART_EXIT_CODE) || app.state::<QuitState>().confirmed.load(Ordering::SeqCst) {
                 return;
             }
             api.prevent_exit();
