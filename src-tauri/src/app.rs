@@ -132,6 +132,7 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let terminal = SubmenuBuilder::new(app, "Terminal")
         .item(&i("split-vertical", "Vertikal teilen", "Cmd+D", "Ctrl+Shift+D")?)
         .item(&i("split-horizontal", "Horizontal teilen", "Cmd+Shift+D", "Ctrl+Shift+E")?)
+        .item(&i("split-host", "Daneben mit anderem Host …", "Cmd+Alt+Shift+D", "Ctrl+Shift+H")?)
         .item(&i("close-pane", "Bereich schließen", "Cmd+Shift+W", "Ctrl+Shift+X")?)
         .item(&i("next-pane", "Nächster Bereich", "Cmd+]", "Ctrl+Shift+]")?)
         .item(&i("prev-pane", "Vorheriger Bereich", "Cmd+[", "Ctrl+Shift+[")?)
@@ -363,6 +364,12 @@ pub fn run() {
                 )
                 .with_backup_dir(data_dir.join("vault-backups")),
             );
+            // Earlier versions could remember master passwords in the OS keychain: delete them.
+            // Off the main thread, as the keychain may ask for permission.
+            {
+                let vaults = vaults.clone();
+                std::thread::spawn(move || vaults.purge_remembered_passwords());
+            }
             let connector = Arc::new(Connector::with_vaults(store.clone(), prompter, vaults.clone()));
             let emit_handle = handle.clone();
             let emit: crate::EmitFn = Arc::new(move |name: &str, payload: serde_json::Value| {

@@ -24,6 +24,7 @@
         h('button', { class: 'btn btn-primary', onclick: () => editHost() }, icon('plus', 15), 'Host'),
         h('button', { class: 'btn', onclick: () => editGroup() }, icon('group', 15), 'Gruppe'),
         h('button', { class: 'btn', title: 'Lokales Terminal (⌘T)', onclick: () => TP.term.openLocal() }, icon('terminal', 15), 'Terminal'),
+        h('button', { class: 'btn', title: `Bis zu ${TP.term.MAX_PANES} Hosts nebeneinander in einem Tab öffnen`, onclick: () => TP.term.pickHostsForGrid() }, icon('grid', 15), 'Split-View'),
         h('button', { class: 'icon-btn', title: 'Aus ~/.ssh/config importieren', onclick: () => importSshConfig() }, icon('import', 17)),
         h('div', { class: 'seg' },
           h('button', { class: view === 'grid' ? 'on' : '', title: 'Kacheln', onclick: () => TP.store.setSettings({ hostView: 'grid' }) }, icon('grid', 15)),
@@ -151,6 +152,7 @@
         TP.contextMenu(e.clientX, e.clientY, [
           { label: 'Öffnen', icon: 'group', onClick: () => { ui.groupId = g.id; TP.app.renderView(); } },
           { label: 'Alle Hosts verbinden', icon: 'terminal', onClick: () => S().hosts.filter((x) => x.groupId === g.id).forEach((x) => TP.term.openHost(x)) },
+          { label: 'Alle Hosts im Split-View verbinden', icon: 'grid', onClick: () => TP.term.openGrid(S().hosts.filter((x) => x.groupId === g.id).map((x) => TP.term.hostSpec(x)), g.name) },
           { label: 'Bearbeiten …', icon: 'edit', onClick: () => editGroup(g) },
           '-',
           { label: 'Gruppe löschen', icon: 'trash', danger: true, onClick: () => deleteGroup(g) },

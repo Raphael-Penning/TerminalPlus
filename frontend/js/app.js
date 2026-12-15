@@ -89,6 +89,7 @@
       case 'clear': term.clear(); break;
       case 'split-vertical': term.split('row'); break;
       case 'split-horizontal': term.split('col'); break;
+      case 'split-host': term.splitWithHost('row'); break;
       case 'close-pane': term.closePane(); break;
       case 'next-pane': term.cyclePane(1); break;
       case 'prev-pane': term.cyclePane(-1); break;

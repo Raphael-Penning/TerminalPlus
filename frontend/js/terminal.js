@@ -7,6 +7,13 @@
   const panesBySession = new Map();
   let activeTabId = null; // null => "Home" (views)
   let paneSeq = 0;
+  const MAX_PANES = 16; // sessions per tab in the split view
+
+  function roomFor(tab, extra = 1) {
+    if (tab.panes.length + extra <= MAX_PANES) return true;
+    toast(`Höchstens ${MAX_PANES} Sitzungen pro Tab`, 'info');
+    return false;
+  }
 
   const els = {};
   function initDom() {
@@ -215,6 +222,9 @@
       '-',
       { label: 'Vertikal teilen', icon: 'split', hint: '⌘D', onClick: () => split(pane, 'row') },
       { label: 'Horizontal teilen', icon: 'splitH', hint: '⇧⌘D', onClick: () => split(pane, 'col') },
+      { label: 'Daneben mit anderem Host …', icon: 'hosts', hint: '⇧⌥⌘D', onClick: () => splitWithHost(pane, 'row') },
+      { label: 'Darunter mit anderem Host …', icon: 'hosts', onClick: () => splitWithHost(pane, 'col') },
+      t.panes.length > 2 ? { label: 'Im Raster anordnen', icon: 'grid', onClick: () => arrangeGrid(t) } : null,
       { label: t.broadcast ? 'Broadcast beenden' : 'Eingabe an alle Bereiche', icon: 'broadcast', onClick: () => toggleBroadcast(t) },
       '-',
       { label: 'Snippet einfügen …', icon: 'snippets', onClick: () => TP.app.snippetPicker() },
@@ -292,9 +302,10 @@
   }
 
   // Replace pane element by a split container holding [pane, newPane].
-  function split(pane, dir) {
+  // Without `spec` the new pane connects to the same target as `pane`.
+  function split(pane, dir, spec = { ...pane.spec }) {
     const tab = pane.tab;
-    const spec = { ...pane.spec, title: pane.spec.title };
+    if (!roomFor(tab)) return;
     const newPane = createPane(tab, spec);
     const parent = pane.el.parentElement;
     const container = h('div', { class: `split split-${dir}` });
@@ -311,21 +322,38 @@
     renderTabs();
   }
 
+  // Splits `pane` and connects the new half to a host chosen from a picker, so
+  // sessions to different servers run side by side in one tab.
+  function splitWithHost(pane, dir) {
+    if (!pane || !roomFor(pane.tab)) return;
+    TP.palette.open({
+      placeholder: 'Host für den neuen Bereich suchen oder benutzer@host:port eingeben …',
+      items: [
+        ...TP.state.hosts.map((x) => ({ label: x.label || x.address, detail: TP.store.hostSubtitle(x), icon: 'hosts', run: () => split(pane, dir, hostSpec(x)) })),
+        { label: 'Lokales Terminal', icon: 'terminal', run: () => split(pane, dir, { kind: 'local', title: 'Lokal' }) },
+      ],
+      onEnterFree: (q) => { const t = TP.store.parseQuick(q); if (t) split(pane, dir, adhocSpec(t)); },
+    });
+  }
+
+  // Works for containers with any number of children (grid rows): sizes become
+  // flex-grow weights, and only the two neighbours of the divider change.
   function makeDivider(divider, dir) {
     divider.addEventListener('mousedown', (e) => {
       e.preventDefault();
       const container = divider.parentElement;
       const a = divider.previousElementSibling;
       const b = divider.nextElementSibling;
-      const rect = container.getBoundingClientRect();
-      const total = dir === 'row' ? rect.width : rect.height;
-      const start = dir === 'row' ? rect.left : rect.top;
+      const size = (el) => { const r = el.getBoundingClientRect(); return dir === 'row' ? r.width : r.height; };
+      for (const k of container.children) if (!k.classList.contains('divider')) k.style.flex = `${size(k)} 1 0px`;
+      const sum = size(a) + size(b);
+      const start = dir === 'row' ? a.getBoundingClientRect().left : a.getBoundingClientRect().top;
+      const min = Math.min(sum / 2, dir === 'row' ? 80 : 60);
       document.body.classList.add(dir === 'row' ? 'resizing-col' : 'resizing-row');
       const move = (ev) => {
-        const pos = (dir === 'row' ? ev.clientX : ev.clientY) - start;
-        const pct = Math.min(90, Math.max(10, (pos / total) * 100));
-        a.style.flex = `1 1 ${pct}%`;
-        b.style.flex = `1 1 ${100 - pct}%`;
+        const na = Math.min(sum - min, Math.max(min, (dir === 'row' ? ev.clientX : ev.clientY) - start));
+        a.style.flex = `${na} 1 0px`;
+        b.style.flex = `${sum - na} 1 0px`;
       };
       const up = () => {
         document.removeEventListener('mousemove', move);
@@ -337,6 +365,74 @@
     });
   }
 
+  // Lays the panes of a tab out as an even grid (up to 4 x 4 for 16 sessions).
+  function arrangeGrid(tab) {
+    const panes = tab.panes;
+    const n = panes.length;
+    const cols = Math.ceil(Math.sqrt(n));
+    const rows = Math.ceil(n / cols);
+    const root = h('div', { class: 'split split-col' });
+    for (let r = 0; r < rows; r++) {
+      const row = h('div', { class: 'split split-row', style: { flex: '1 1 0px' } });
+      panes.slice(r * cols, (r + 1) * cols).forEach((p, i) => {
+        if (i) { const d = h('div', { class: 'divider' }); row.appendChild(d); makeDivider(d, 'row'); }
+        p.el.style.flex = '1 1 0px';
+        row.appendChild(p.el);
+      });
+      if (r) { const d = h('div', { class: 'divider' }); root.appendChild(d); makeDivider(d, 'col'); }
+      root.appendChild(row);
+    }
+    TP.clear(tab.el);
+    if (n === 1) { panes[0].el.style.flex = '1 1 100%'; tab.el.appendChild(panes[0].el); } else tab.el.appendChild(root);
+    tab.el.classList.toggle('multi', n > 1);
+    requestAnimationFrame(() => panes.forEach(safeFit));
+  }
+
+  // Opens up to 16 sessions side by side in one new tab.
+  function openGrid(specs, title) {
+    if (!specs.length) { toast('Keine Hosts zum Öffnen', 'info'); return null; }
+    if (specs.length > MAX_PANES) toast(`Es werden nur die ersten ${MAX_PANES} Sitzungen geöffnet`, 'info');
+    specs = specs.slice(0, MAX_PANES);
+    const id = 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    const el = h('div', { class: 'workspace terminal-ws' });
+    const tab = { id, kind: 'terminal', title: specs.length > 1 ? (title || `${specs.length} Sitzungen`) : (specs[0].title || 'Terminal'), customTitle: specs.length > 1, el, panes: [], activePane: null, broadcast: false };
+    specs.forEach((spec) => createPane(tab, spec));
+    arrangeGrid(tab);
+    addTab(tab);
+    tab.panes.forEach(openPane);
+    focusPane(tab.panes[0]);
+    return tab;
+  }
+
+  // Dialog: pick up to 16 hosts and open them together in one split view.
+  function pickHostsForGrid() {
+    const hosts = TP.state.hosts;
+    if (!hosts.length) { toast('Noch keine Hosts angelegt', 'info'); return; }
+    const count = h('span', { class: 'muted small' });
+    const checks = hosts.map((x) => ({ x, cb: h('input', { type: 'checkbox', onchange: update }) }));
+    function update() {
+      const n = checks.filter((c) => c.cb.checked).length;
+      count.textContent = `${n} von höchstens ${MAX_PANES} ausgewählt`;
+      for (const c of checks) c.cb.disabled = !c.cb.checked && n >= MAX_PANES;
+    }
+    update();
+    TP.modal({
+      title: 'Mehrere Hosts im Split-View öffnen', width: 560,
+      body: h('div', null,
+        h('p', { class: 'help' }, `Alle gewählten Hosts werden in einem Tab nebeneinander geöffnet (bis zu ${MAX_PANES}).`),
+        h('div', { class: 'import-list' }, checks.map((c) => h('label', { class: 'import-row' }, c.cb, h('strong', null, c.x.label || c.x.address), h('span', { class: 'muted' }, TP.store.hostSubtitle(c.x))))),
+        count),
+      actions: [{ label: 'Abbrechen', value: null }, {
+        label: 'Öffnen', primary: true, onClick: () => {
+          const sel = checks.filter((c) => c.cb.checked).map((c) => hostSpec(c.x));
+          if (!sel.length) return false;
+          openGrid(sel);
+          return true;
+        },
+      }],
+    });
+  }
+
   function closePane(pane) {
     const tab = pane.tab;
     if (pane.sessionId) { window.tp.session.close(pane.sessionId); panesBySession.delete(pane.sessionId); }
@@ -344,19 +440,31 @@
     pane.term.dispose();
     tab.panes = tab.panes.filter((p) => p !== pane);
     if (!tab.panes.length) { removeTab(tab); return; }
-    const parent = pane.el.parentElement;
-    pane.el.remove();
-    if (parent.classList.contains('split')) {
-      // Remove the divider and collapse the split into the remaining child.
-      parent.querySelectorAll(':scope > .divider').forEach((d) => d.remove());
-      const remaining = parent.firstElementChild;
-      remaining.style.flex = parent.style.flex || '1 1 100%';
-      parent.parentElement.replaceChild(remaining, parent);
-    }
+    removeFromLayout(pane.el);
     if (tab.panes.length === 1) { tab.el.classList.remove('multi'); tab.broadcast = false; }
     focusPane(tab.panes[tab.panes.length - 1]);
     tab.panes.forEach(safeFit);
     renderTabs();
+  }
+
+  // Removes an element from its split container together with one neighbouring
+  // divider; a container left with a single child collapses into it.
+  function removeFromLayout(node) {
+    const parent = node.parentElement;
+    if (!parent) return;
+    if (!parent.classList.contains('split')) { node.remove(); return; }
+    const prev = node.previousElementSibling;
+    const next = node.nextElementSibling;
+    if (prev && prev.classList.contains('divider')) prev.remove();
+    else if (next && next.classList.contains('divider')) next.remove();
+    node.remove();
+    const kids = [...parent.children].filter((k) => !k.classList.contains('divider'));
+    if (kids.length === 1) {
+      kids[0].style.flex = parent.style.flex || '1 1 100%';
+      parent.parentElement.replaceChild(kids[0], parent);
+    } else if (!kids.length) {
+      removeFromLayout(parent);
+    }
   }
 
   function removeTab(tab) {
@@ -412,14 +520,14 @@
   function openLocal(cwd) { return openTerminal({ kind: 'local', title: 'Lokal', cwd }); }
 
   // opts.vaultId: the host lives in a shared vault, resolved by the backend in that vault's store.
-  function openHost(host, opts = {}) {
+  function hostSpec(host, opts = {}) {
     const target = opts.vaultId ? { vaultId: opts.vaultId, hostId: host.id } : { hostId: host.id };
-    return openTerminal({ kind: 'ssh', title: host.label || host.address, target, hostId: host.id });
+    return { kind: 'ssh', title: host.label || host.address, target, hostId: host.id };
   }
+  function adhocSpec(target) { return { kind: 'ssh', title: target.label || target.address, target }; }
 
-  function openAdhoc(target) {
-    return openTerminal({ kind: 'ssh', title: target.label || target.address, target });
-  }
+  function openHost(host, opts = {}) { return openTerminal(hostSpec(host, opts)); }
+  function openAdhoc(target) { return openTerminal(adhocSpec(target)); }
 
   function duplicateTab(tab) {
     const p = tab.activePane || tab.panes[0];
@@ -536,7 +644,9 @@
 
   TP.term = {
     initDom, bindSessionEvents, renderTabs, activate, addTab, removeTab, currentTab, currentPane, openLocal, openHost, openAdhoc, openTerminal,
-    split: (dir) => { const p = currentPane(); if (p) split(p, dir); }, closePane: () => { const p = currentPane(); if (p) closePane(p); },
+    split: (dir) => { const p = currentPane(); if (p) split(p, dir); }, splitWithHost: (dir) => splitWithHost(currentPane(), dir),
+    openGrid, pickHostsForGrid, hostSpec, arrangeGrid: () => { const t = currentTab(); if (t && t.kind === 'terminal') arrangeGrid(t); }, MAX_PANES,
+    closePane: () => { const p = currentPane(); if (p) closePane(p); },
     closeTab: () => { if (activeTabId) closeTab(activeTabId); }, toggleBroadcast: () => toggleBroadcast(currentTab()),
     copy: () => copyFrom(currentPane()), paste: () => pasteInto(currentPane()), selectAll: () => { const p = currentPane(); if (p) p.term.selectAll(); },
     clear: () => { const p = currentPane(); if (p) p.term.clear(); }, find: () => toggleSearch(currentPane()),

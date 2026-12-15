@@ -1,13 +1,11 @@
-## Neu in 1.3.0
+## Neu in 1.3.1
 
-- **Vault-Zugänge wie bei KeePass:** Ein Vault kann jetzt mehrere Zugänge (Schlüssel-Slots) haben: Passwort (optional mit Schlüsseldatei), YubiKey (HMAC-SHA1 Challenge-Response wie KeePassXC, beliebig viele pro Vault), Zertifikatsdatei (RSA ab 2048 Bit, EC P-256/P-384; zum Hinzufügen reicht das öffentliche Zertifikat) und Smartcard (PIV, auch YubiKey-PIV). Pro Zugang wählbar, ob zusätzlich ein eigenes Passwort nötig ist.
-- **Zugänge verwalten:** Zugänge hinzufügen und entfernen, „Schlüssel erneuern“ sperrt entfernte Personen und alte Dateikopien endgültig aus.
-- **Mehr Schutz:** Die Liste der Zugänge ist gegen Manipulation geschützt, und ein ausgetauschter Vault wird erkannt und nicht geöffnet.
+- **Split-View mit bis zu 16 SSH-Sitzungen:** Sitzungen zu verschiedenen Servern laufen jetzt nebeneinander in einem Tab. „Split-View“ in der Host-Übersicht (oder „Alle Hosts im Split-View verbinden“ im Menü einer Gruppe) öffnet bis zu 16 Hosts gleichzeitig als Raster. Ein Bereich lässt sich außerdem mit einem anderen Host teilen (Rechtsklick → „Daneben mit anderem Host …“ / „Darunter mit anderem Host …“, Menü „Terminal“ oder ⇧⌥⌘D bzw. Strg+Umsch+H). „Im Raster anordnen“ verteilt alle Bereiche gleichmäßig.
+- **Vault-Passwort wird nicht mehr gemerkt:** Die Option „Passwort im Schlüsselbund merken“ wurde entfernt. Das Vault-Passwort muss bei jedem Entsperren eingegeben werden. Früher gemerkte Passwörter werden beim Start automatisch aus dem Schlüsselbund gelöscht.
 
-**Wichtig:**
-- Vaults werden beim ersten Entsperren mit 1.3.0 automatisch auf das neue Format umgestellt (eine Sicherung bleibt lokal unter `vault-backups`). Danach können TerminalPlus 1.2.0 und älter den Vault nicht mehr öffnen. Bitte zuerst alle Geräte aktualisieren.
-- YubiKey- und Smartcard-Unterstützung wurde gegen simulierte Geräte und mit openssl geprüft, aber noch nicht mit echter Hardware getestet. Lege für jeden Vault zusätzlich einen Passwort-Zugang als Notfallzugang an.
-- Linux: Für YubiKeys werden die udev-Regeln von Yubico benötigt, für Smartcards der Dienst `pcscd`.
+**Wichtig (seit 1.3.0):**
+- Vaults werden beim ersten Entsperren mit 1.3.0 oder neuer automatisch auf das neue Format umgestellt (eine Sicherung bleibt lokal unter `vault-backups`). Danach können TerminalPlus 1.2.0 und älter den Vault nicht mehr öffnen. Bitte zuerst alle Geräte aktualisieren.
+- YubiKey- und Smartcard-Unterstützung wurde noch nicht mit echter Hardware getestet. Lege für jeden Vault zusätzlich einen Passwort-Zugang als Notfallzugang an.
 
 ## Downloads
 

@@ -693,12 +693,12 @@ pub async fn vault_create(
     name: String,
     password: String,
     keyfile_path: Option<String>,
-    remember: bool,
 ) -> AppResult<VaultSummary> {
     let vaults = st.vaults.clone();
     blocking(move || {
         let keyfile = keyfile_path.map(PathBuf::from);
-        vaults.create(Path::new(&path), &name, &password, keyfile.as_deref(), remember)
+        // Master passwords are never remembered.
+        vaults.create(Path::new(&path), &name, &password, keyfile.as_deref(), false)
     })
     .await
 }
@@ -713,14 +713,14 @@ pub async fn vault_add_existing(st: S<'_>, path: String) -> AppResult<VaultSumma
 pub async fn vault_unlock(
     st: S<'_>,
     id: String,
-    password: Option<String>,
+    password: String,
     keyfile_path: Option<String>,
-    remember: Option<bool>,
 ) -> AppResult<VaultSummary> {
     let vaults = st.vaults.clone();
     blocking(move || {
         let keyfile = keyfile_path.map(PathBuf::from);
-        vaults.unlock(&id, password.as_deref(), keyfile.as_deref(), remember)
+        // The password must always be typed; `Some(false)` also drops one remembered earlier.
+        vaults.unlock(&id, Some(&password), keyfile.as_deref(), Some(false))
     })
     .await
 }

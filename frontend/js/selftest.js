@@ -58,6 +58,25 @@
       return 'both panes';
     });
 
+    await step('split view with 16 sessions', async () => {
+      const specs = Array.from({ length: 17 }, (_, i) => ({ kind: 'local', title: `Lokal ${i + 1}` }));
+      const t = TP.term.openGrid(specs);
+      if (t.panes.length !== 16) throw new Error('panes ' + t.panes.length);
+      if (!(await until(() => t.panes.every((p) => p.status === 'connected'), 20000))) throw new Error('status ' + t.panes.map((p) => p.status));
+      if (t.el.querySelectorAll('.pane').length !== 16) throw new Error('dom panes');
+      TP.term.split('row'); // limit reached: must not add a 17th
+      if (t.panes.length !== 16) throw new Error('limit not enforced');
+      for (let i = 0; i < 6; i++) TP.term.closePane();
+      const left = t.el.querySelectorAll('.pane').length;
+      const lonelyDividers = [...t.el.querySelectorAll('.divider')].filter((d) => !d.previousElementSibling || !d.nextElementSibling || d.nextElementSibling.classList.contains('divider'));
+      if (t.panes.length !== 10 || left !== 10 || lonelyDividers.length) throw new Error(`after close: ${t.panes.length}/${left}/${lonelyDividers.length}`);
+      TP.term.arrangeGrid();
+      const rows = t.el.querySelectorAll(':scope > .split-col > .split-row').length;
+      if (rows !== 3 || t.el.querySelectorAll('.pane').length !== 10) throw new Error('grid rows ' + rows);
+      TP.term.closeTab();
+      return '16 panes, limit, close, regrid';
+    });
+
     await step('store + key generation', async () => {
       const k = await window.tp.keys.generate({ label: 'selftest-key', type: 'ed25519', comment: 'selftest' });
       await TP.store.refresh();

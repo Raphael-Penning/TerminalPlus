@@ -138,9 +138,9 @@
     // Shared vaults (.tpvault files). Items live in the vault, the Rust side owns the crypto.
     vault: {
       list: () => call('vault_list'),
-      create: (opts) => call('vault_create', { path: opts.path, name: opts.name, password: opts.password, keyfilePath: opts.keyfilePath || null, remember: !!opts.remember }),
+      create: (opts) => call('vault_create', { path: opts.path, name: opts.name, password: opts.password, keyfilePath: opts.keyfilePath || null }),
       addExisting: (path) => call('vault_add_existing', { path }),
-      unlock: (opts) => call('vault_unlock', { id: opts.id, password: opts.password ?? null, keyfilePath: opts.keyfilePath || null, remember: opts.remember == null ? null : !!opts.remember }),
+      unlock: (opts) => call('vault_unlock', { id: opts.id, password: opts.password, keyfilePath: opts.keyfilePath || null }),
       lock: (id) => call('vault_lock', { id }),
       lockAll: () => call('vault_lock_all'),
       forget: (id) => call('vault_forget', { id }),

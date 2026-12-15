@@ -1717,7 +1717,8 @@ impl VaultManager {
                     self.passwords.set(&account(id), password)?;
                 }
             } else if entry.remember {
-                self.passwords.delete(&account(id))?;
+                // Best effort: a denied keychain prompt must not block a typed-password unlock.
+                let _ = self.passwords.delete(&account(id));
             }
         }
         let is_password = used_password.is_some();
@@ -2356,6 +2357,24 @@ impl VaultManager {
         })
     }
 
+    /// Deletes every master password remembered by an older version from the OS
+    /// keychain and clears the flag. Passwords are no longer remembered at all.
+    pub fn purge_remembered_passwords(&self) {
+        let ids: Vec<String> = self
+            .registry
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e.remember)
+            .map(|e| e.id.clone())
+            .collect();
+        for id in ids {
+            // The flag is cleared even if the keychain refuses, so it is never used again.
+            let _ = self.passwords.delete(&account(&id));
+            let _ = self.update_entry(&id, |e| e.remember = false);
+        }
+    }
+
     /// Removes the vault from the registry and deletes the remembered password.
     /// The file itself is not touched.
     pub fn forget(&self, id: &str) -> AppResult<()> {
@@ -2641,6 +2660,50 @@ mod tests {
             m.unlock(&s.id, None, None, None).unwrap_err().code.as_deref(),
             Some("VAULT_NEEDS_PASSWORD")
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn purge_removes_remembered_passwords() {
+        let dir = temp_dir();
+        let path = dir.join("p.tpvault");
+        let m = manager();
+        let s = m.create(&path, "P", "pw", None, true).unwrap();
+        m.lock(&s.id, LockReason::Manual);
+        m.purge_remembered_passwords();
+        assert!(!m.find_entry(&s.id).unwrap().remember);
+        assert_eq!(
+            m.unlock(&s.id, None, None, None).unwrap_err().code.as_deref(),
+            Some("VAULT_NEEDS_PASSWORD")
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn denied_keychain_delete_does_not_block_unlock() {
+        struct DenyDelete;
+        impl PasswordStore for DenyDelete {
+            fn get(&self, _: &str) -> AppResult<Option<String>> {
+                Ok(None)
+            }
+            fn set(&self, _: &str, _: &str) -> AppResult<()> {
+                Ok(())
+            }
+            fn delete(&self, _: &str) -> AppResult<()> {
+                Err(AppError::new("denied"))
+            }
+        }
+        let dir = temp_dir();
+        let path = dir.join("d.tpvault");
+        let m = VaultManager::new(Vec::new(), Box::new(DenyDelete), Box::new(|_| {})).with_kdf_params(LOW_KDF);
+        let s = m.create(&path, "D", "pw", None, false).unwrap();
+        m.update_entry(&s.id, |e| e.remember = true).unwrap();
+        m.lock(&s.id, LockReason::Manual);
+        m.purge_remembered_passwords();
+        assert!(!m.find_entry(&s.id).unwrap().remember);
+        m.update_entry(&s.id, |e| e.remember = true).unwrap();
+        let s2 = m.unlock(&s.id, Some("pw"), None, Some(false)).unwrap();
+        assert!(!s2.remember);
         let _ = fs::remove_dir_all(&dir);
     }
 

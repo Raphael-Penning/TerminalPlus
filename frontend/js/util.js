@@ -277,7 +277,7 @@ window.TP = window.TP || {};
   const HINTS = {
     '⌘T': 'Strg+Umsch+T', '⌘N': 'Strg+Umsch+N', '⌘K': 'Strg+Umsch+K', '⇧⌘P': 'Strg+Umsch+P', '⌘W': 'Strg+Umsch+W',
     '⌘F': 'Strg+Umsch+F', '⇧⌘K': 'Strg+Umsch+L', '⌘D': 'Strg+Umsch+D', '⇧⌘D': 'Strg+Umsch+E', '⇧⌘W': 'Strg+Umsch+X',
-    '⌥⌘I': 'Strg+Umsch+I', '⇧⌘S': 'Strg+Umsch+S', '⌘C': 'Strg+Umsch+C', '⌘V': 'Strg+Umsch+V', '⌘A': 'Strg+Umsch+A',
+    '⌥⌘I': 'Strg+Umsch+I', '⇧⌥⌘D': 'Strg+Umsch+H', '⇧⌘S': 'Strg+Umsch+S', '⌘C': 'Strg+Umsch+C', '⌘V': 'Strg+Umsch+V', '⌘A': 'Strg+Umsch+A',
     '⌘,': 'Strg+,', '⌘B': 'Strg+Umsch+B', '⇧⌘O': 'Strg+Umsch+O',
   };
   function hint(s) {

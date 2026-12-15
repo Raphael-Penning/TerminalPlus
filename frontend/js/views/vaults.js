@@ -154,11 +154,8 @@
     try { return await promise; } finally { off(); }
   }
 
-  // Unlock dialog with one tab per available method. Tries the remembered password first.
+  // Unlock dialog with one tab per available method.
   async function unlock(v) {
-    if (v.remember) {
-      try { await window.tp.vault.unlock({ id: v.id }); await loadList(); return true; } catch (_) { /* fall back to the dialog */ }
-    }
     const methods = [];
     if (v.format !== 2 || slotsOf(v, 'password').length) methods.push('password');
     if (slotsOf(v, 'yubikey').length) methods.push('yubikey');
@@ -175,7 +172,6 @@
       const pw = h('input', { class: 'input', type: 'password', autocomplete: 'off', autofocus: true });
       const keyPath = { value: v.keyfilePath || '' };
       const keyLabel = h('span', { class: 'mono small' }, keyPath.value ? shortPath(keyPath.value) : (v.hasKeyfile ? 'Schlüsseldatei nicht angegeben' : 'Keine Schlüsseldatei'));
-      const remember = h('input', { type: 'checkbox', checked: !!v.remember });
       panes.password = {
         el: h('div', { class: 'form' },
           v.format === 1 ? h('p', { class: 'help warn-text' }, 'Dieser Vault nutzt noch das alte Format. Beim Entsperren wird er auf das neue Format umgestellt (eine Sicherung bleibt lokal). Danach brauchen alle Geräte TerminalPlus 1.3 oder neuer.') : null,
@@ -183,11 +179,10 @@
           h('div', { class: 'field full' }, h('span', null, 'Schlüsseldatei (falls der Zugang eine verlangt)'),
             h('div', { class: 'row gap' }, keyLabel,
               h('button', { class: 'btn btn-small', type: 'button', onclick: async () => { const p = await pickFile(); if (p) { keyPath.value = p; keyLabel.textContent = shortPath(p); } } }, 'Wählen …'),
-              h('button', { class: 'btn btn-small', type: 'button', onclick: () => { keyPath.value = ''; keyLabel.textContent = 'Keine Schlüsseldatei'; } }, 'Entfernen'))),
-          h('label', { class: 'check' }, remember, h('span', null, 'Passwort im Schlüsselbund merken'))),
+              h('button', { class: 'btn btn-small', type: 'button', onclick: () => { keyPath.value = ''; keyLabel.textContent = 'Keine Schlüsseldatei'; } }, 'Entfernen')))),
         submit: async () => {
           if (!pw.value) throw new Error('Bitte das Passwort eingeben.');
-          await window.tp.vault.unlock({ id: v.id, password: pw.value, keyfilePath: keyPath.value || null, remember: remember.checked });
+          await window.tp.vault.unlock({ id: v.id, password: pw.value, keyfilePath: keyPath.value || null });
         },
       };
     }
@@ -335,7 +330,6 @@
   function createVault() {
     const name = h('input', { class: 'input', placeholder: 'Team-Server', autofocus: true, spellcheck: 'false' });
     const cred = credentialFields();
-    const remember = h('input', { type: 'checkbox', checked: true });
     const pathState = { path: '' };
     const pathLabel = h('span', { class: 'mono small' }, 'Noch kein Speicherort gewählt');
     const err = h('p', { class: 'help err-text' });
@@ -355,7 +349,6 @@
               },
             }, 'Speicherort wählen …'))),
         cred.el,
-        h('label', { class: 'check' }, remember, h('span', null, 'Passwort im Schlüsselbund merken')),
         err),
       actions: [{ label: 'Abbrechen', value: null }, {
         label: 'Vault anlegen', primary: true, onClick: async () => {
@@ -365,7 +358,7 @@
           const problem = cred.check();
           if (problem) { err.textContent = problem; return false; }
           try {
-            const created = await window.tp.vault.create({ path: pathState.path, name: name.value.trim(), password: v.password, keyfilePath: v.keyfilePath, remember: remember.checked });
+            const created = await window.tp.vault.create({ path: pathState.path, name: name.value.trim(), password: v.password, keyfilePath: v.keyfilePath });
             toast('Vault angelegt', 'success');
             await loadList();
             if (!created.locked) openVault(created);
@@ -660,7 +653,7 @@
   }
 
   async function forgetVault(v) {
-    if (!(await TP.confirmDialog('Aus Liste entfernen?', `„${vaultTitle(v)}“ wird aus TerminalPlus entfernt. Die Datei bleibt erhalten. Ein gemerktes Passwort wird gelöscht.`, { danger: true, okLabel: 'Entfernen' }))) return;
+    if (!(await TP.confirmDialog('Aus Liste entfernen?', `„${vaultTitle(v)}“ wird aus TerminalPlus entfernt. Die Datei bleibt erhalten.`, { danger: true, okLabel: 'Entfernen' }))) return;
     if (!(await run(window.tp.vault.forget(v.id)))) return;
     if (ui.openId === v.id) closeDetail();
     await loadList();
@@ -714,7 +707,6 @@
       h('div', { class: 'card-title' }, vaultTitle(v),
         h('span', { class: 'tag-pill' }, v.locked ? 'gesperrt' : 'entsperrt'),
         v.hasKeyfile ? h('span', { class: 'tag-pill' }, 'Schlüsseldatei') : null,
-        v.remember ? h('span', { class: 'tag-pill' }, 'Passwort gemerkt') : null,
         v.error ? h('span', { class: 'tag-pill warn' }, v.error) : null),
       h('div', { class: 'card-sub muted mono small' }, shortPath(v.path))),
     h('div', { class: 'card-actions always' },
