@@ -35,7 +35,7 @@
   // ---- helpers ------------------------------------------------------------------
   function errCode(e) {
     if (e && e.code) return e.code;
-    const m = String((e && e.message) || e || '').match(/VAULT_[A-Z_]+/);
+    const m = String((e && e.message) || e || '').match(/(VAULT|YUBIKEY|PIV|CERT)_[A-Z_]+/);
     return m ? m[0] : '';
   }
   function errText(e) {
@@ -44,6 +44,7 @@
       case 'VAULT_NEEDS_PASSWORD': return 'Bitte das Master-Passwort eingeben.';
       case 'VAULT_CORRUPT': return 'Die Vault-Datei ist beschädigt.';
       case 'VAULT_LOCKED': return 'Vault ist gesperrt – bitte entsperren.';
+      case 'VAULT_NEEDS_KEYFILE': return 'Dieser Zugang braucht die Schlüsseldatei.';
       default: return (e && e.message) || String(e);
     }
   }
@@ -123,34 +124,169 @@
     rerender();
   }
 
-  // Unlock dialog. Tries the remembered password from the keychain first.
+  // ---- unlock ------------------------------------------------------------------------
+  const KIND_LABEL = { password: 'Passwort', yubikey: 'YubiKey', certificate: 'Zertifikat' };
+  const KIND_ICON = { password: 'key', yubikey: 'bolt', certificate: 'file' };
+  const slotsOf = (v, kind) => (v.slots || []).filter((x) => x.kind === kind);
+
+  // Optional per-slot password field (only needed for slots marked "+ Passwort").
+  function slotPasswordField(hint) {
+    const input = h('input', { class: 'input', type: 'password', autocomplete: 'off', placeholder: 'nur falls der Zugang eines verlangt' });
+    return { input, el: h('label', { class: 'field full' }, h('span', null, 'Passwort des Zugangs (optional)'), input, hint ? h('span', { class: 'help' }, hint) : null) };
+  }
+
+  // A certificate slot can be created by anyone with the public certificate. On the first
+  // unlock on this device the backend asks for a confirmation of the vault's identity.
+  async function withTrustPrompt(call) {
+    try {
+      return await call(false);
+    } catch (e) {
+      if (errCode(e) !== 'VAULT_CONFIRM_NEW') throw e;
+      const ok = await TP.confirmDialog('Neuen Vault bestätigen', `${e.message}.\n\nNur bestätigen, wenn Name und Kennung zu dem Vault passen, den du erwartest. Die Kennung steht bei anderen Mitgliedern unter „Zugänge“.`, { okLabel: 'Vault vertrauen' });
+      if (!ok) throw new Error('Nicht bestätigt.');
+      return call(true);
+    }
+  }
+
+  // Listens for "touch your YubiKey" while a call runs and shows it in `status`.
+  async function withTouchHint(status, promise) {
+    const off = window.tp.vault.onTouch(() => { status.textContent = 'Bitte jetzt den YubiKey berühren …'; });
+    try { return await promise; } finally { off(); }
+  }
+
+  // Unlock dialog with one tab per available method. Tries the remembered password first.
   async function unlock(v) {
     if (v.remember) {
       try { await window.tp.vault.unlock({ id: v.id }); await loadList(); return true; } catch (_) { /* fall back to the dialog */ }
     }
-    return new Promise((resolve) => {
+    const methods = [];
+    if (v.format !== 2 || slotsOf(v, 'password').length) methods.push('password');
+    if (slotsOf(v, 'yubikey').length) methods.push('yubikey');
+    if (slotsOf(v, 'certificate').length) methods.push('certfile', 'smartcard');
+    if (!methods.length) methods.push('password');
+    const titles = { password: 'Passwort', yubikey: 'YubiKey', certfile: 'Zertifikatsdatei', smartcard: 'Smartcard' };
+    const state = { method: methods[0] };
+    const err = h('p', { class: 'help err-text', role: 'alert' });
+    const status = h('p', { class: 'help', 'aria-live': 'polite' });
+    const panes = {};
+
+    // Password
+    {
       const pw = h('input', { class: 'input', type: 'password', autocomplete: 'off', autofocus: true });
       const keyPath = { value: v.keyfilePath || '' };
       const keyLabel = h('span', { class: 'mono small' }, keyPath.value ? shortPath(keyPath.value) : (v.hasKeyfile ? 'Schlüsseldatei nicht angegeben' : 'Keine Schlüsseldatei'));
       const remember = h('input', { type: 'checkbox', checked: !!v.remember });
-      const err = h('p', { class: 'help err-text' });
-      TP.modal({
-        title: `Vault „${vaultTitle(v)}“ entsperren`, width: 480,
-        body: h('div', { class: 'form' },
-          h('label', { class: 'field full' }, h('span', null, 'Master-Passwort'), pw),
-          h('div', { class: 'field full' }, h('span', null, 'Schlüsseldatei (optional)'),
+      panes.password = {
+        el: h('div', { class: 'form' },
+          v.format === 1 ? h('p', { class: 'help warn-text' }, 'Dieser Vault nutzt noch das alte Format. Beim Entsperren wird er auf das neue Format umgestellt (eine Sicherung bleibt lokal). Danach brauchen alle Geräte TerminalPlus 1.3 oder neuer.') : null,
+          h('label', { class: 'field full' }, h('span', null, 'Passwort'), pw),
+          h('div', { class: 'field full' }, h('span', null, 'Schlüsseldatei (falls der Zugang eine verlangt)'),
             h('div', { class: 'row gap' }, keyLabel,
               h('button', { class: 'btn btn-small', type: 'button', onclick: async () => { const p = await pickFile(); if (p) { keyPath.value = p; keyLabel.textContent = shortPath(p); } } }, 'Wählen …'),
               h('button', { class: 'btn btn-small', type: 'button', onclick: () => { keyPath.value = ''; keyLabel.textContent = 'Keine Schlüsseldatei'; } }, 'Entfernen'))),
-          h('label', { class: 'check' }, remember, h('span', null, 'Passwort im Schlüsselbund merken')),
-          err),
+          h('label', { class: 'check' }, remember, h('span', null, 'Passwort im Schlüsselbund merken'))),
+        submit: async () => {
+          if (!pw.value) throw new Error('Bitte das Passwort eingeben.');
+          await window.tp.vault.unlock({ id: v.id, password: pw.value, keyfilePath: keyPath.value || null, remember: remember.checked });
+        },
+      };
+    }
+    // YubiKey
+    {
+      const list = h('div', { class: 'slot-hw small muted' }, 'Suche YubiKeys …');
+      const extra = slotPasswordField();
+      const known = slotsOf(v, 'yubikey').map((x) => `${x.label} (Seriennummer ${x.serial}, Slot ${x.yubikeySlot})`);
+      const refresh = async () => {
+        try {
+          const keys = await window.tp.vault.yubikeys();
+          list.textContent = keys.length ? 'Angeschlossen: ' + keys.map((k) => `${k.name} ${k.serial}`).join(', ') : 'Kein YubiKey gefunden. Bitte einstecken.';
+        } catch (e) { list.textContent = errText(e); }
+      };
+      panes.yubikey = {
+        el: h('div', { class: 'form' },
+          h('p', { class: 'help' }, 'Eingetragene Schlüssel: ' + known.join('; ')),
+          h('div', { class: 'row gap' }, list, h('button', { class: 'btn btn-small', type: 'button', onclick: refresh }, icon('refresh', 13), 'Neu suchen')),
+          extra.el),
+        show: refresh,
+        submit: async () => {
+          status.textContent = 'YubiKey wird abgefragt …';
+          await withTouchHint(status, window.tp.vault.unlockYubiKey({ id: v.id, password: extra.input.value }));
+        },
+      };
+    }
+    // Certificate file
+    {
+      const keyPath = { value: '' };
+      const keyLabel = h('span', { class: 'mono small' }, 'Kein privater Schlüssel gewählt');
+      const keyPw = h('input', { class: 'input', type: 'password', autocomplete: 'off', placeholder: 'falls die Datei verschlüsselt ist' });
+      const extra = slotPasswordField();
+      panes.certfile = {
+        el: h('div', { class: 'form' },
+          h('div', { class: 'field full' }, h('span', null, 'Privater Schlüssel (.pem, .key, .p12, .pfx)'),
+            h('div', { class: 'row gap' }, keyLabel,
+              h('button', { class: 'btn btn-small', type: 'button', onclick: async () => { const p = await pickFile(); if (p) { keyPath.value = p; keyLabel.textContent = shortPath(p); } } }, 'Wählen …'))),
+          h('label', { class: 'field full' }, h('span', null, 'Passwort der Schlüsseldatei'), keyPw),
+          extra.el),
+        submit: async () => {
+          if (!keyPath.value) throw new Error('Bitte den privaten Schlüssel wählen.');
+          await withTrustPrompt((trustNew) => window.tp.vault.unlockCertificate({ id: v.id, keyPath: keyPath.value, keyPassword: keyPw.value, password: extra.input.value, trustNew }));
+        },
+      };
+    }
+    // Smartcard
+    {
+      const list = h('div', { class: 'slot-hw small muted' }, 'Suche Smartcards …');
+      const pin = h('input', { class: 'input narrow', type: 'password', autocomplete: 'off', inputmode: 'numeric' });
+      const extra = slotPasswordField();
+      const refresh = async () => {
+        try {
+          const certs = await window.tp.vault.smartcards();
+          const fps = slotsOf(v, 'certificate').map((x) => x.fingerprint);
+          const match = certs.filter((c) => fps.includes(c.cert.fingerprint));
+          list.textContent = !certs.length ? 'Keine Smartcard gefunden. Bitte Karte oder YubiKey (PIV) einstecken.'
+            : match.length ? 'Passende Karte: ' + match.map((c) => `${c.cert.subject || c.cert.algorithm} (${c.reader}, Slot ${c.slot})`).join(', ')
+              : 'Karte gefunden, aber ihr Zertifikat ist für diesen Vault nicht eingetragen.';
+        } catch (e) { list.textContent = errText(e); }
+      };
+      panes.smartcard = {
+        el: h('div', { class: 'form' },
+          h('div', { class: 'row gap' }, list, h('button', { class: 'btn btn-small', type: 'button', onclick: refresh }, icon('refresh', 13), 'Neu suchen')),
+          h('label', { class: 'field' }, h('span', null, 'PIN'), pin),
+          extra.el),
+        show: refresh,
+        submit: async () => {
+          if (!pin.value) throw new Error('Bitte die PIN eingeben.');
+          status.textContent = 'Karte wird abgefragt …';
+          await withTrustPrompt((trustNew) => window.tp.vault.unlockSmartcard({ id: v.id, pin: pin.value, password: extra.input.value, trustNew }));
+        },
+      };
+    }
+
+    const holder = h('div');
+    const seg = methods.length > 1 ? h('div', { class: 'seg unlock-methods', role: 'tablist' }) : null;
+    const select = (m) => {
+      state.method = m;
+      err.textContent = ''; status.textContent = '';
+      TP.clear(holder); holder.append(panes[m].el);
+      if (seg) [...seg.children].forEach((b) => { b.classList.toggle('on', b.dataset.m === m); b.setAttribute('aria-selected', String(b.dataset.m === m)); });
+      if (panes[m].show) panes[m].show();
+      setTimeout(() => { const f = holder.querySelector('input:not([type=checkbox])'); if (f) f.focus(); }, 30);
+    };
+    if (seg) methods.forEach((m) => seg.append(h('button', { type: 'button', role: 'tab', 'data-m': m, onclick: () => select(m) }, titles[m])));
+    select(state.method);
+
+    return new Promise((resolve) => {
+      TP.modal({
+        title: `Vault „${vaultTitle(v)}“ entsperren`, width: 520,
+        body: h('div', null, seg, holder, status, err),
         actions: [{ label: 'Abbrechen', value: null }, {
           label: 'Entsperren', primary: true, onClick: async () => {
-            if (!pw.value) { err.textContent = 'Bitte das Master-Passwort eingeben.'; return false; }
+            err.textContent = '';
             try {
-              await window.tp.vault.unlock({ id: v.id, password: pw.value, keyfilePath: keyPath.value || null, remember: remember.checked });
+              await panes[state.method].submit();
               return true;
             } catch (e) {
+              status.textContent = '';
               err.textContent = errText(e);
               return false;
             }
@@ -266,13 +402,13 @@
     if (ui.src && ui.openId === v.id) await ui.src.refresh().catch(() => {});
   }
 
-  async function changeCredentials(v) {
+  async function changeCredentials(v, done) {
     if (v.locked && !(await unlock(v))) return;
     const cred = credentialFields();
     const err = h('p', { class: 'help err-text' });
     TP.modal({
-      title: `Zugangsdaten für „${vaultTitle(v)}“`, width: 540,
-      body: h('div', null, h('p', { class: 'help' }, 'Master-Passwort und Schlüsseldatei werden geändert. Die Datei wird mit einem neuen Salt verschlüsselt.'), cred.el, err),
+      title: `Passwort für „${vaultTitle(v)}“ ändern`, width: 540,
+      body: h('div', null, h('p', { class: 'help' }, 'Ändert Passwort und Schlüsseldatei des Passwort-Zugangs, mit dem du entsperrt hast. Andere Zugänge bleiben unverändert.'), cred.el, err),
       actions: [{ label: 'Abbrechen', value: null }, {
         label: 'Ändern', primary: true, onClick: async () => {
           const problem = cred.check();
@@ -280,8 +416,9 @@
           const f = cred.read();
           try {
             await window.tp.vault.changeCredentials(v.id, f.password, f.keyfilePath);
-            toast('Zugangsdaten geändert', 'success');
+            toast('Passwort geändert', 'success');
             await loadList();
+            if (done) done();
             return true;
           } catch (e) {
             err.textContent = errText(e);
@@ -289,6 +426,230 @@
           }
         },
       }],
+    });
+  }
+
+  // ---- key slots ------------------------------------------------------------------------
+  function slotDetails(x) {
+    const parts = [];
+    if (x.kind === 'yubikey') parts.push(`Seriennummer ${x.serial}, Slot ${x.yubikeySlot}`);
+    if (x.kind === 'certificate') {
+      parts.push(x.algorithm || 'Zertifikat');
+      if (x.subject && x.subject !== x.label) parts.push(x.subject);
+      if (x.fingerprint) parts.push('SHA-256 ' + x.fingerprint.slice(0, 16) + '…');
+      if (x.notAfter) parts.push('gültig bis ' + String(x.notAfter).slice(0, 10));
+    }
+    if (x.kind === 'password' && x.keyfile) parts.push('mit Schlüsseldatei');
+    if (x.kind !== 'password' && x.password) parts.push('+ eigenes Passwort');
+    return parts.join(' · ');
+  }
+
+  // Extra password option for YubiKey/certificate slots ("Faktor + Passwort").
+  function factorPasswordFields() {
+    const on = h('input', { type: 'checkbox' });
+    const pw = h('input', { class: 'input', type: 'password', autocomplete: 'off', disabled: true });
+    const pw2 = h('input', { class: 'input', type: 'password', autocomplete: 'off', disabled: true });
+    on.addEventListener('change', () => { pw.disabled = pw2.disabled = !on.checked; if (on.checked) pw.focus(); });
+    return {
+      el: h('div', { class: 'form' },
+        h('label', { class: 'check' }, on, h('span', null, 'Zusätzlich ein eigenes Passwort verlangen')),
+        h('label', { class: 'field' }, h('span', null, 'Passwort'), pw),
+        h('label', { class: 'field' }, h('span', null, 'Wiederholen'), pw2)),
+      read: () => {
+        if (!on.checked) return { password: null };
+        if (pw.value.length < MIN_PASSWORD) return { error: `Das Passwort braucht mindestens ${MIN_PASSWORD} Zeichen.` };
+        if (pw.value !== pw2.value) return { error: 'Die Passwörter stimmen nicht überein.' };
+        return { password: pw.value };
+      },
+    };
+  }
+
+  // Small modal for adding one slot. `body` returns { el, submit(label) }.
+  function addSlotDialog(title, intro, part, onDone) {
+    const label = h('input', { class: 'input', placeholder: 'z. B. Anna – YubiKey', spellcheck: 'false' });
+    const err = h('p', { class: 'help err-text', role: 'alert' });
+    const status = h('p', { class: 'help', 'aria-live': 'polite' });
+    TP.modal({
+      title, width: 540,
+      body: h('div', { class: 'form' },
+        h('p', { class: 'help' }, intro),
+        h('label', { class: 'field full' }, h('span', null, 'Bezeichnung'), label),
+        part.el, status, err),
+      actions: [{ label: 'Abbrechen', value: null }, {
+        label: 'Hinzufügen', primary: true, onClick: async () => {
+          err.textContent = '';
+          try {
+            await part.submit(label.value.trim(), status);
+            toast('Zugang hinzugefügt', 'success');
+            return true;
+          } catch (e) {
+            status.textContent = '';
+            err.textContent = errText(e);
+            return false;
+          }
+        },
+      }],
+      onClose: (ok) => { if (ok) onDone(); },
+    });
+  }
+
+  function addPasswordSlot(v, done) {
+    const cred = credentialFields();
+    addSlotDialog('Passwort-Zugang hinzufügen', 'Ein weiteres Passwort (optional mit Schlüsseldatei), z. B. als Notfallzugang oder für eine Person.', {
+      el: cred.el,
+      submit: async (label) => {
+        const problem = cred.check();
+        if (problem) throw new Error(problem);
+        const f = cred.read();
+        await window.tp.vault.addPasswordSlot({ id: v.id, label, password: f.password, keyfilePath: f.keyfilePath });
+      },
+    }, done);
+  }
+
+  function addYubiKeySlot(v, done) {
+    const sel = h('select', { class: 'input' }, h('option', { value: '' }, 'Suche YubiKeys …'));
+    const slotSel = h('select', { class: 'input narrow' }, h('option', { value: '2', selected: true }, 'Slot 2'), h('option', { value: '1' }, 'Slot 1'));
+    const extra = factorPasswordFields();
+    const refresh = async () => {
+      TP.clear(sel);
+      try {
+        const keys = await window.tp.vault.yubikeys();
+        if (!keys.length) sel.append(h('option', { value: '' }, 'Kein YubiKey gefunden'));
+        keys.forEach((k) => sel.append(h('option', { value: String(k.serial) }, `${k.name} – ${k.serial}${k.version ? ' (Firmware ' + k.version + ')' : ''}`)));
+      } catch (e) { sel.append(h('option', { value: '' }, errText(e))); }
+    };
+    refresh();
+    addSlotDialog('YubiKey hinzufügen',
+      'Nutzt HMAC-SHA1 Challenge-Response wie KeePassXC. Der gewählte Slot muss dafür programmiert sein, z. B. mit „ykman otp chalresp --generate 2“. Der Schlüssel wird zweimal abgefragt: ggf. zweimal berühren.', {
+        el: h('div', { class: 'form' },
+          h('div', { class: 'row gap' }, h('label', { class: 'field full' }, h('span', null, 'YubiKey'), sel), h('button', { class: 'btn btn-small', type: 'button', onclick: refresh }, icon('refresh', 13), 'Neu suchen')),
+          h('label', { class: 'field' }, h('span', null, 'OTP-Slot'), slotSel),
+          extra.el),
+        submit: async (label, status) => {
+          if (!sel.value) throw new Error('Bitte einen YubiKey einstecken und wählen.');
+          const x = extra.read();
+          if (x.error) throw new Error(x.error);
+          status.textContent = 'YubiKey wird abgefragt …';
+          await withTouchHint(status, window.tp.vault.addYubiKeySlot({ id: v.id, label, serial: Number(sel.value), slot: Number(slotSel.value), password: x.password }));
+        },
+      }, done);
+  }
+
+  function addCertificateSlot(v, done) {
+    const st = { path: '' };
+    const info = h('div', { class: 'help' }, 'Noch kein Zertifikat gewählt.');
+    const extra = factorPasswordFields();
+    addSlotDialog('Zertifikat hinzufügen',
+      'Für das Hinzufügen reicht das öffentliche Zertifikat (.pem, .crt, .cer) der Person – sie muss nicht dabei sein. Entsperrt wird später mit dem passenden privaten Schlüssel als Datei oder auf einer Smartcard. Unterstützt: RSA ab 2048 Bit, EC P-256 und P-384.', {
+        el: h('div', { class: 'form' },
+          h('div', { class: 'row gap' }, h('button', {
+            class: 'btn btn-small', type: 'button', onclick: async () => {
+              const p = await pickFile();
+              if (!p) return;
+              try {
+                const c = await window.tp.vault.inspectCertificate(p);
+                st.path = p;
+                info.textContent = `${c.subject || 'Öffentlicher Schlüssel'} · ${c.algorithm} · SHA-256 ${c.fingerprint.slice(0, 16)}…${c.notAfter ? ' · gültig bis ' + String(c.notAfter).slice(0, 10) : ''}`;
+              } catch (e) { st.path = ''; info.textContent = errText(e); }
+            },
+          }, 'Zertifikat wählen …')),
+          info, extra.el),
+        submit: async (label) => {
+          if (!st.path) throw new Error('Bitte ein Zertifikat wählen.');
+          const x = extra.read();
+          if (x.error) throw new Error(x.error);
+          await window.tp.vault.addCertificateSlot({ id: v.id, label, certPath: st.path, password: x.password });
+        },
+      }, done);
+  }
+
+  function addSmartcardSlot(v, done) {
+    const sel = h('select', { class: 'input' }, h('option', { value: '' }, 'Suche Smartcards …'));
+    const pin = h('input', { class: 'input narrow', type: 'password', autocomplete: 'off', inputmode: 'numeric' });
+    const extra = factorPasswordFields();
+    const refresh = async () => {
+      TP.clear(sel);
+      try {
+        const certs = await window.tp.vault.smartcards();
+        if (!certs.length) sel.append(h('option', { value: '' }, 'Keine Smartcard mit Zertifikat gefunden'));
+        certs.forEach((c) => sel.append(h('option', { value: c.cert.fingerprint }, `${c.cert.subject || c.cert.algorithm} – ${c.reader}, Slot ${c.slot}`)));
+      } catch (e) { sel.append(h('option', { value: '' }, errText(e))); }
+    };
+    refresh();
+    addSlotDialog('Smartcard hinzufügen',
+      'Nutzt das Zertifikat auf einer PIV-Smartcard oder einem YubiKey (PIV, bevorzugt Slot 9D). Zur Kontrolle wird einmal mit der PIN entschlüsselt.', {
+        el: h('div', { class: 'form' },
+          h('div', { class: 'row gap' }, h('label', { class: 'field full' }, h('span', null, 'Zertifikat auf der Karte'), sel), h('button', { class: 'btn btn-small', type: 'button', onclick: refresh }, icon('refresh', 13), 'Neu suchen')),
+          h('label', { class: 'field' }, h('span', null, 'PIN'), pin),
+          extra.el),
+        submit: async (label, status) => {
+          if (!sel.value) throw new Error('Bitte eine Karte einstecken und ein Zertifikat wählen.');
+          if (!pin.value) throw new Error('Bitte die PIN eingeben.');
+          const x = extra.read();
+          if (x.error) throw new Error(x.error);
+          status.textContent = 'Karte wird geprüft …';
+          await window.tp.vault.addSmartcardSlot({ id: v.id, label, fingerprint: sel.value, pin: pin.value, password: x.password });
+        },
+      }, done);
+  }
+
+  async function removeSlot(v, x, reload) {
+    const rest = (v.slots || []).filter((s) => s.id !== x.id);
+    const noRecovery = !rest.some((s) => s.kind === 'password');
+    const msg = `„${x.label}“ kann den Vault danach nicht mehr öffnen. Wer den Vault damit schon einmal geöffnet hat, kennt aber den Datenbankschlüssel: Um jemanden sicher auszusperren, danach „Schlüssel erneuern“ und die gespeicherten Server-Passwörter ändern.`
+      + (noRecovery ? '\n\nAchtung: Danach gibt es keinen Passwort-Zugang mehr. Geht der letzte YubiKey oder Schlüssel verloren, ist der Vault nicht mehr zu öffnen.' : '');
+    if (!(await TP.confirmDialog('Zugang entfernen?', msg, { danger: true, okLabel: 'Entfernen' }))) return;
+    if (await run(window.tp.vault.removeSlot(v.id, x.id), 'Zugang entfernt')) reload();
+  }
+
+  async function renewKey(v, reload) {
+    const ok = await TP.confirmDialog('Schlüssel erneuern?',
+      'Der Vault bekommt einen neuen Datenbankschlüssel. Danach können alte Kopien der Datei und entfernte Zugänge nichts mehr entschlüsseln. Übernommen werden der Zugang, mit dem du gerade entsperrt hast, und Zertifikat-Zugänge ohne eigenes Passwort. Alle anderen YubiKey- und Passwort-Zugänge werden entfernt und müssen neu hinzugefügt werden. Andere Geräte werden gesperrt und müssen neu entsperren.',
+      { danger: true, okLabel: 'Erneuern' });
+    if (!ok) return;
+    try {
+      const r = await window.tp.vault.renewKey(v.id);
+      toast(r.dropped.length ? `Schlüssel erneuert. Neu hinzuzufügen: ${r.dropped.map((d) => d.label).join(', ')}` : 'Schlüssel erneuert', 'success', 8000);
+      reload();
+    } catch (e) { toast(errText(e), 'error', 6000); }
+  }
+
+  async function manageSlots(v) {
+    if (v.locked && !(await unlock(v))) return;
+    const list = h('div', { class: 'slot-list' });
+    let current = v;
+    const reload = async () => {
+      await loadList();
+      current = ui.vaults.find((x) => x.id === v.id) || current;
+      draw();
+    };
+    const draw = () => {
+      TP.clear(list);
+      (current.slots || []).forEach((x) => list.append(h('div', { class: 'slot-row' },
+        h('span', { class: 'slot-icon', 'aria-hidden': 'true' }, icon(KIND_ICON[x.kind] || 'key', 16)),
+        h('div', { class: 'slot-text' },
+          h('div', { class: 'slot-title' }, x.label || KIND_LABEL[x.kind], current.unlockedWith === x.id ? h('span', { class: 'badge-soft' }, 'aktuell genutzt') : null),
+          h('div', { class: 'small muted' }, [KIND_LABEL[x.kind], slotDetails(x)].filter(Boolean).join(' · '))),
+        x.kind === 'password' && current.unlockedWith === x.id ? h('button', { class: 'btn btn-small', type: 'button', onclick: () => changeCredentials(current, reload) }, 'Passwort ändern') : null,
+        h('button', { class: 'icon-btn', type: 'button', title: 'Entfernen', 'aria-label': `Zugang ${x.label} entfernen`, disabled: (current.slots || []).length <= 1, onclick: () => removeSlot(current, x, reload) }, icon('trash', 15)))));
+    };
+    draw();
+    TP.modal({
+      title: `Zugänge zu „${vaultTitle(v)}“`, width: 620,
+      body: h('div', null,
+        h('p', { class: 'help' }, 'Jeder Zugang kann den Vault allein öffnen, außer er verlangt zusätzlich sein eigenes Passwort. Bezeichnung, YubiKey-Seriennummer und Zertifikat-Name sind in der Datei unverschlüsselt sichtbar.'),
+        current.code ? h('p', { class: 'help' }, 'Kennung des Vaults: ', h('code', null, current.code), ' – zum Abgleich, wenn jemand den Vault zum ersten Mal mit Zertifikat oder Smartcard öffnet.') : null,
+        list,
+        h('div', { class: 'slot-add' },
+          h('span', { class: 'small muted' }, 'Hinzufügen:'),
+          h('button', { class: 'btn btn-small', type: 'button', onclick: () => addPasswordSlot(current, reload) }, icon('key', 13), 'Passwort'),
+          h('button', { class: 'btn btn-small', type: 'button', onclick: () => addYubiKeySlot(current, reload) }, icon('bolt', 13), 'YubiKey'),
+          h('button', { class: 'btn btn-small', type: 'button', onclick: () => addCertificateSlot(current, reload) }, icon('file', 13), 'Zertifikat'),
+          h('button', { class: 'btn btn-small', type: 'button', onclick: () => addSmartcardSlot(current, reload) }, icon('key', 13), 'Smartcard'))),
+      actions: [
+        { label: 'Schlüssel erneuern …', left: true, onClick: () => { renewKey(current, reload); return false; } },
+        { label: 'Fertig', primary: true, value: true },
+      ],
     });
   }
 
@@ -335,7 +696,7 @@
       v.locked ? null : { label: 'Sperren', icon: 'lock', onClick: () => lockVault(v) },
       '-',
       { label: 'Umbenennen …', icon: 'edit', onClick: () => renameVault(v) },
-      { label: 'Zugangsdaten ändern …', icon: 'key', onClick: () => changeCredentials(v) },
+      { label: 'Zugänge verwalten …', icon: 'key', onClick: () => manageSlots(v) },
       '-',
       { label: 'Aus Liste entfernen', icon: 'trash', danger: true, onClick: () => forgetVault(v) },
     ]);
@@ -532,7 +893,7 @@
       toolbar(
         h('button', { class: 'btn', onclick: () => closeDetail() }, 'Alle Vaults'),
         h('div', { class: 'toolbar-actions' },
-          h('button', { class: 'btn', onclick: () => changeCredentials(v) }, icon('key', 15), 'Zugangsdaten'),
+          h('button', { class: 'btn', onclick: () => manageSlots(ui.vaults.find((x) => x.id === v.id) || v) }, icon('key', 15), 'Zugänge'),
           h('button', { class: 'btn', onclick: () => renameVault(v) }, icon('edit', 15), 'Umbenennen'),
           h('button', { class: 'btn', onclick: () => lockVault(v) }, icon('lock', 15), 'Sperren'))),
       h('div', { class: 'toolbar' }, tabs),

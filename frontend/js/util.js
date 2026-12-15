@@ -108,12 +108,22 @@ window.TP = window.TP || {};
       if (i >= 0) modalStack.splice(i, 1);
       if (onClose) onClose(result);
     }
+    // While an async action runs (e.g. a YubiKey or PIN check), further clicks and Enter
+    // presses are ignored, so a slow call is never started twice.
+    let busy = false;
     for (const a of actions) {
       footer.appendChild(h('button', {
         class: `btn ${a.primary ? 'btn-primary' : ''} ${a.danger ? 'btn-danger' : ''} ${a.left ? 'left' : ''}`,
         onclick: async () => {
+          if (busy) return;
           if (a.onClick) {
-            const r = await a.onClick();
+            busy = true;
+            footer.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+            let r;
+            try { r = await a.onClick(); } finally {
+              busy = false;
+              footer.querySelectorAll('button').forEach((b) => { b.disabled = false; });
+            }
             if (r === false) return;
             close(r === undefined ? a.value : r);
           } else close(a.value);

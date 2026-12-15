@@ -351,15 +351,18 @@ pub fn run() {
             // The registry of shared vaults lives in the local settings (key `vaults`).
             let registry: Vec<VaultEntry> = serde_json::from_value(store.settings()["vaults"].clone()).unwrap_or_default();
             let registry_store = store.clone();
-            let vaults = Arc::new(VaultManager::new(
-                registry,
-                Box::new(KeyringPasswordStore),
-                Box::new(move |entries| {
-                    if let Ok(list) = serde_json::to_value(entries) {
-                        let _ = registry_store.set_settings(json!({ "vaults": list }));
-                    }
-                }),
-            ));
+            let vaults = Arc::new(
+                VaultManager::new(
+                    registry,
+                    Box::new(KeyringPasswordStore),
+                    Box::new(move |entries| {
+                        if let Ok(list) = serde_json::to_value(entries) {
+                            let _ = registry_store.set_settings(json!({ "vaults": list }));
+                        }
+                    }),
+                )
+                .with_backup_dir(data_dir.join("vault-backups")),
+            );
             let connector = Arc::new(Connector::with_vaults(store.clone(), prompter, vaults.clone()));
             let emit_handle = handle.clone();
             let emit: crate::EmitFn = Arc::new(move |name: &str, payload: serde_json::Value| {
@@ -456,6 +459,18 @@ pub fn run() {
             commands::vault_copy_from_local,
             commands::vault_generate_keyfile,
             commands::vault_touch,
+            commands::vault_unlock_yubikey,
+            commands::vault_unlock_certificate,
+            commands::vault_unlock_smartcard,
+            commands::vault_add_slot_password,
+            commands::vault_add_slot_yubikey,
+            commands::vault_add_slot_certificate,
+            commands::vault_add_slot_smartcard,
+            commands::vault_remove_slot,
+            commands::vault_renew_key,
+            commands::yubikey_list,
+            commands::smartcard_list,
+            commands::cert_inspect,
             commands::keys_generate,
             commands::keys_import,
             commands::keys_import_file,

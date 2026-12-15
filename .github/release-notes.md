@@ -1,8 +1,13 @@
-## Neu in 1.2.0
+## Neu in 1.3.0
 
-- **Automatische Updates:** TerminalPlus sucht beim Start und alle 6 Stunden nach einer neuen Version und installiert sie auf Wunsch selbst, ohne Administratorrechte (macOS-App, Windows-Setup und portable .exe, Linux-AppImage). Jedes Update ist signiert und wird vor der Installation geprüft. Abschaltbar unter Einstellungen → Updates.
+- **Vault-Zugänge wie bei KeePass:** Ein Vault kann jetzt mehrere Zugänge (Schlüssel-Slots) haben: Passwort (optional mit Schlüsseldatei), YubiKey (HMAC-SHA1 Challenge-Response wie KeePassXC, beliebig viele pro Vault), Zertifikatsdatei (RSA ab 2048 Bit, EC P-256/P-384; zum Hinzufügen reicht das öffentliche Zertifikat) und Smartcard (PIV, auch YubiKey-PIV). Pro Zugang wählbar, ob zusätzlich ein eigenes Passwort nötig ist.
+- **Zugänge verwalten:** Zugänge hinzufügen und entfernen, „Schlüssel erneuern“ sperrt entfernte Personen und alte Dateikopien endgültig aus.
+- **Mehr Schutz:** Die Liste der Zugänge ist gegen Manipulation geschützt, und ein ausgetauschter Vault wird erkannt und nicht geöffnet.
 
-**Hinweis:** Versionen bis 1.1.0 haben noch keinen Updater. Diese Version einmal manuell installieren, danach kommen Updates automatisch.
+**Wichtig:**
+- Vaults werden beim ersten Entsperren mit 1.3.0 automatisch auf das neue Format umgestellt (eine Sicherung bleibt lokal unter `vault-backups`). Danach können TerminalPlus 1.2.0 und älter den Vault nicht mehr öffnen. Bitte zuerst alle Geräte aktualisieren.
+- YubiKey- und Smartcard-Unterstützung wurde gegen simulierte Geräte und mit openssl geprüft, aber noch nicht mit echter Hardware getestet. Lege für jeden Vault zusätzlich einen Passwort-Zugang als Notfallzugang an.
+- Linux: Für YubiKeys werden die udev-Regeln von Yubico benötigt, für Smartcards der Dienst `pcscd`.
 
 ## Downloads
 

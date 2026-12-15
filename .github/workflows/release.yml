@@ -72,7 +72,9 @@ jobs:
             build-essential \
             libssl-dev \
             libxdo-dev \
-            cmake
+            cmake \
+            libpcsclite-dev \
+            libudev-dev
 
       - name: Install NASM (Windows, aws-lc-sys)
         if: matrix.platform == 'windows-latest'

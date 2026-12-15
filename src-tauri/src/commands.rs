@@ -15,9 +15,10 @@ use crate::forwards::{forward_key, ForwardManager};
 use crate::prompt::PendingPrompts;
 use crate::sessions::{SessionEvent, SessionManager};
 use crate::sftp::SftpManager;
+use crate::slots::{CertParams, CertWrap};
 use crate::ssh::{host_target, ConnectOptions, Connector};
 use crate::store::Store;
-use crate::vault::{generate_keyfile, LockReason, Locked, VaultManager, VaultSnapshot, VaultSummary};
+use crate::vault::{generate_keyfile, LockReason, Locked, NewSlot, RenewResult, UnlockMethod, VaultManager, VaultSnapshot, VaultSummary};
 use crate::{keys, knownhosts, localfs, sshconfig};
 
 pub struct AppState {
@@ -787,6 +788,284 @@ pub async fn vault_change_credentials(st: S<'_>, id: String, password: String, k
     blocking(move || {
         let keyfile = keyfile_path.map(PathBuf::from);
         vaults.change_credentials(&id, &password, keyfile.as_deref())
+    })
+    .await
+}
+
+// ---- vault key slots (YubiKey, certificate file, smartcard) ----------------------------
+
+fn to_wrapped(w: &CertWrap) -> crate::certkey::Wrapped {
+    crate::certkey::Wrapped {
+        alg: w.alg.clone(),
+        data: w.data.clone(),
+    }
+}
+
+fn from_wrapped(w: crate::certkey::Wrapped) -> CertWrap {
+    CertWrap { alg: w.alg, data: w.data }
+}
+
+fn cert_params(c: &crate::certkey::RecipientCert, wrapped: CertWrap) -> CertParams {
+    CertParams {
+        fingerprint: c.summary.fingerprint.clone(),
+        subject: c.summary.subject.clone(),
+        algorithm: c.summary.algorithm.clone(),
+        not_after: c.summary.not_after.clone(),
+        spki: c.spki_der.clone(),
+        wrapped,
+    }
+}
+
+/// YubiKey HMAC-SHA1 response for a stored (unpadded) challenge. Emits `vault:touch`
+/// when the key waits for a touch.
+fn yubikey_respond(app: &AppHandle, serial: u32, slot: u8, challenge: &[u8]) -> AppResult<zeroize::Zeroizing<Vec<u8>>> {
+    let padded = crate::yubikey::pad_challenge(challenge);
+    let touch_app = app.clone();
+    let r = crate::yubikey::challenge_response(serial, slot, &padded, &move || {
+        let _ = touch_app.emit("vault:touch", json!({ "serial": serial }));
+    })?;
+    Ok(zeroize::Zeroizing::new(r.to_vec()))
+}
+
+fn read_small_file(path: &Path, what: &str) -> AppResult<Vec<u8>> {
+    let meta = std::fs::metadata(path).map_err(|e| AppError::new(format!("{what} nicht lesbar: {e}")))?;
+    if !meta.is_file() || meta.len() > 1024 * 1024 {
+        return Err(AppError::new(format!("{what} ist keine gültige Datei")));
+    }
+    Ok(std::fs::read(path)?)
+}
+
+#[tauri::command]
+pub async fn yubikey_list() -> AppResult<Vec<crate::yubikey::YubiKeyInfo>> {
+    blocking(crate::yubikey::list).await
+}
+
+#[tauri::command]
+pub async fn smartcard_list() -> AppResult<Vec<crate::piv::CardCert>> {
+    blocking(crate::piv::list_certificates).await
+}
+
+#[tauri::command]
+pub async fn cert_inspect(path: String) -> AppResult<crate::certkey::CertSummary> {
+    blocking(move || Ok(crate::certkey::load_recipient(&read_small_file(Path::new(&path), "Zertifikat")?)?.summary)).await
+}
+
+#[tauri::command]
+pub async fn vault_unlock_yubikey(app: AppHandle, st: S<'_>, id: String, password: Option<String>) -> AppResult<VaultSummary> {
+    let vaults = st.vaults.clone();
+    blocking(move || {
+        let serials: Vec<u32> = crate::yubikey::list()?.iter().map(|k| k.serial).collect();
+        if serials.is_empty() {
+            return Err(AppError::with_code(
+                "Kein YubiKey gefunden. Bitte einstecken (unter Linux ggf. die udev-Regeln von Yubico installieren).",
+                "YUBIKEY_NOT_FOUND",
+            ));
+        }
+        let respond = |serial: u32, slot: u8, c: &[u8]| yubikey_respond(&app, serial, slot, c);
+        vaults.unlock_with(
+            &id,
+            UnlockMethod::YubiKey {
+                serials: &serials,
+                password: password.as_deref().filter(|p| !p.is_empty()),
+                respond: &respond,
+            },
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn vault_unlock_certificate(
+    st: S<'_>,
+    id: String,
+    key_path: String,
+    key_password: Option<String>,
+    password: Option<String>,
+    trust_new: Option<bool>,
+) -> AppResult<VaultSummary> {
+    let vaults = st.vaults.clone();
+    blocking(move || {
+        let bytes = zeroize::Zeroizing::new(read_small_file(Path::new(&key_path), "Schlüsseldatei")?);
+        let key = crate::certkey::load_private_key(&bytes, key_password.as_deref().filter(|p| !p.is_empty()))?;
+        let fps = vec![key.fingerprint()];
+        let unwrap = |fp: &str, w: &CertWrap| crate::certkey::unwrap_secret(&key, fp, &to_wrapped(w));
+        vaults.unlock_with(
+            &id,
+            UnlockMethod::Certificate {
+                fingerprints: &fps,
+                password: password.as_deref().filter(|p| !p.is_empty()),
+                unwrap: &unwrap,
+                trust_new: trust_new.unwrap_or(false),
+            },
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn vault_unlock_smartcard(
+    st: S<'_>,
+    id: String,
+    pin: String,
+    password: Option<String>,
+    trust_new: Option<bool>,
+) -> AppResult<VaultSummary> {
+    let vaults = st.vaults.clone();
+    blocking(move || {
+        let pin = zeroize::Zeroizing::new(pin);
+        let fps: Vec<String> = crate::piv::list_certificates()?.into_iter().map(|c| c.cert.fingerprint).collect();
+        if fps.is_empty() {
+            return Err(AppError::with_code("Keine Smartcard mit Zertifikat gefunden", "PIV_NOT_FOUND"));
+        }
+        let unwrap = |fp: &str, w: &CertWrap| crate::piv::unwrap_with_card(fp, &pin, &to_wrapped(w));
+        vaults.unlock_with(
+            &id,
+            UnlockMethod::Certificate {
+                fingerprints: &fps,
+                password: password.as_deref().filter(|p| !p.is_empty()),
+                unwrap: &unwrap,
+                trust_new: trust_new.unwrap_or(false),
+            },
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn vault_add_slot_password(
+    st: S<'_>,
+    id: String,
+    label: String,
+    password: String,
+    keyfile_path: Option<String>,
+) -> AppResult<VaultSummary> {
+    let vaults = st.vaults.clone();
+    blocking(move || {
+        let password = zeroize::Zeroizing::new(password);
+        let keyfile = keyfile_path.map(PathBuf::from);
+        vaults.add_slot(
+            &id,
+            NewSlot::Password {
+                label: &label,
+                password: &password,
+                keyfile: keyfile.as_deref(),
+            },
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn vault_add_slot_yubikey(
+    app: AppHandle,
+    st: S<'_>,
+    id: String,
+    label: String,
+    serial: u32,
+    slot: u8,
+    password: Option<String>,
+) -> AppResult<VaultSummary> {
+    let vaults = st.vaults.clone();
+    blocking(move || {
+        let respond = |serial: u32, slot: u8, c: &[u8]| yubikey_respond(&app, serial, slot, c);
+        vaults.add_slot(
+            &id,
+            NewSlot::YubiKey {
+                label: &label,
+                serial,
+                slot,
+                password: password.as_deref().filter(|p| !p.is_empty()),
+                respond: &respond,
+            },
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn vault_add_slot_certificate(
+    st: S<'_>,
+    id: String,
+    label: String,
+    cert_path: String,
+    password: Option<String>,
+) -> AppResult<VaultSummary> {
+    let vaults = st.vaults.clone();
+    blocking(move || {
+        let recipient = crate::certkey::load_recipient(&read_small_file(Path::new(&cert_path), "Zertifikat")?)?;
+        let (secret, wrapped) = crate::certkey::wrap_secret(&recipient)?;
+        vaults.add_slot(
+            &id,
+            NewSlot::Certificate {
+                label: &label,
+                cert: cert_params(&recipient, from_wrapped(wrapped)),
+                secret: &secret[..],
+                password: password.as_deref().filter(|p| !p.is_empty()),
+            },
+        )
+    })
+    .await
+}
+
+/// Adds the certificate of a smartcard after a test decryption with the PIN, so a card
+/// whose key does not work cannot become an access nobody can use.
+#[tauri::command]
+pub async fn vault_add_slot_smartcard(
+    st: S<'_>,
+    id: String,
+    label: String,
+    fingerprint: String,
+    pin: String,
+    password: Option<String>,
+) -> AppResult<VaultSummary> {
+    let vaults = st.vaults.clone();
+    blocking(move || {
+        let pin = zeroize::Zeroizing::new(pin);
+        let card = crate::piv::list_certificates()?
+            .into_iter()
+            .find(|c| c.cert.fingerprint == fingerprint)
+            .ok_or_else(|| AppError::with_code("Diese Karte ist nicht mehr eingesteckt", "PIV_NOT_FOUND"))?;
+        let recipient = crate::certkey::recipient_from_spki(&card.spki_der)?;
+        let (secret, wrapped) = crate::certkey::wrap_secret(&recipient)?;
+        let check = crate::piv::unwrap_with_card(&fingerprint, &pin, &wrapped)?;
+        if check[..] != secret[..] {
+            return Err(AppError::with_code(
+                "Die Karte konnte die Probe nicht entschlüsseln. Der Zugang wurde nicht hinzugefügt",
+                "PIV_CHECK_FAILED",
+            ));
+        }
+        vaults.add_slot(
+            &id,
+            NewSlot::Certificate {
+                label: &label,
+                cert: cert_params(&recipient, from_wrapped(wrapped)),
+                secret: &secret[..],
+                password: password.as_deref().filter(|p| !p.is_empty()),
+            },
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn vault_remove_slot(st: S<'_>, id: String, slot_id: String) -> AppResult<VaultSummary> {
+    let vaults = st.vaults.clone();
+    blocking(move || vaults.remove_slot(&id, &slot_id)).await
+}
+
+#[tauri::command]
+pub async fn vault_renew_key(st: S<'_>, id: String) -> AppResult<RenewResult> {
+    let vaults = st.vaults.clone();
+    blocking(move || {
+        let rewrap = |c: &CertParams| {
+            let recipient = crate::certkey::recipient_from_spki(&c.spki)?;
+            if recipient.summary.fingerprint != c.fingerprint {
+                return Err(AppError::new("Gespeichertes Zertifikat passt nicht zum Fingerabdruck"));
+            }
+            let (secret, wrapped) = crate::certkey::wrap_secret(&recipient)?;
+            Ok((secret, from_wrapped(wrapped)))
+        };
+        vaults.renew_key(&id, &rewrap)
     })
     .await
 }
