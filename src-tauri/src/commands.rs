@@ -710,12 +710,7 @@ pub async fn vault_add_existing(st: S<'_>, path: String) -> AppResult<VaultSumma
 }
 
 #[tauri::command]
-pub async fn vault_unlock(
-    st: S<'_>,
-    id: String,
-    password: String,
-    keyfile_path: Option<String>,
-) -> AppResult<VaultSummary> {
+pub async fn vault_unlock(st: S<'_>, id: String, password: String, keyfile_path: Option<String>) -> AppResult<VaultSummary> {
     let vaults = st.vaults.clone();
     blocking(move || {
         let keyfile = keyfile_path.map(PathBuf::from);
